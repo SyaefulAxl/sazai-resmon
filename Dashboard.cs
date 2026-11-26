@@ -539,12 +539,12 @@ namespace ResourceMonitoring
             P("net.ip", "IP publik: ", "Public IP: ");
             P("net.isp", "ISP: ", "ISP: ");
             P("net.session.init", "Sesi ini: \u2014", "Session: \u2014");
-            P("net.session", "Sesi ini: \u2193 {0} \u00B7 \u2191 {1}", "Session: \u2193 {0} \u00B7 \u2191 {1}");
+            P("net.session", "Sesi ini: \u2191 {1} \u00B7 \u2193 {0}", "Session: \u2191 {1} \u00B7 \u2193 {0}");
             P("net.peak.init", "Puncak: \u2014", "Peak: \u2014");
-            P("net.peak", "Puncak: \u2193 {0} \u00B7 \u2191 {1}", "Peak: \u2193 {0} \u00B7 \u2191 {1}");
+            P("net.peak", "Puncak: \u2191 {1} \u00B7 \u2193 {0}", "Peak: \u2191 {1} \u00B7 \u2193 {0}");
             P("net.boot.init", "Sejak dinyalakan: \u2014", "Since boot: \u2014");
-            P("net.boot", "Sejak dinyalakan: \u2193 {0} \u00B7 \u2191 {1}", "Since boot: \u2193 {0} \u00B7 \u2191 {1}");
-            P("net.graph.hint", "Grafik 3 menit terakhir \u00B7 hijau = unduh, biru = unggah", "Last 3 minutes \u00B7 green = download, blue = upload");
+            P("net.boot", "Sejak dinyalakan: \u2191 {1} \u00B7 \u2193 {0}", "Since boot: \u2191 {1} \u00B7 \u2193 {0}");
+            P("net.graph.hint", "Grafik 3 menit terakhir \u00B7 biru = \u2191 unggah, hijau = \u2193 unduh", "Last 3 minutes \u00B7 blue = \u2191 upload, green = \u2193 download");
             // ---- cuaca ----
             P("wx.loading", "Memuat lokasi\u2026", "Loading location\u2026");
             P("wx.reload", "\u21BB Muat ulang", "\u21BB Reload");
@@ -854,8 +854,9 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
     public class CardPanel : Panel
     {
-        public Color BorderColor = Color.FromArgb(72, 78, 100);
-        public Color FillColor = Color.FromArgb(44, 47, 62);
+        public Color BorderColor = Color.FromArgb(28, 46, 72);
+        public Color FillColor = Color.FromArgb(16, 26, 43);
+        public Color AccentColor = Color.FromArgb(56, 189, 248);
 
         public CardPanel()
         {
@@ -867,17 +868,32 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool term = Util.TerminalTheme();
+            Color fill = term ? Color.FromArgb(14, 21, 16) : FillColor;
+            Color brd = term ? Color.FromArgb(42, 62, 46) : BorderColor;
+            Color acc = AccentColor;
             Rectangle r = Rectangle.Inflate(ClientRectangle, -1, -1);
-            using (GraphicsPath p = Rounded(r, Util.S(14)))
+            int rad = Util.S(8);
+            using (GraphicsPath p = Rounded(r, rad))
             {
-                using (SolidBrush b = new SolidBrush(FillColor)) g.FillPath(b, p);
-                using (Pen pen = new Pen(BorderColor, Util.S(1f))) g.DrawPath(pen, p);
+                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+                // Stitch 2px Tactical Top Accent Strip + subtle top header band
+                Region oldClip = g.Clip;
+                g.SetClip(p);
+                using (SolidBrush hb = new SolidBrush(Color.FromArgb(18, acc.R, acc.G, acc.B)))
+                    g.FillRectangle(hb, r.X, r.Y, r.Width, Util.S(32));
+                using (SolidBrush ab = new SolidBrush(acc))
+                    g.FillRectangle(ab, r.X, r.Y, r.Width, Math.Max(2, Util.S(2)));
+                g.Clip = oldClip;
+                using (Pen pen = new Pen(brd, Util.S(1f))) g.DrawPath(pen, p);
             }
+            using (Pen sep = new Pen(Color.FromArgb(45, brd.R, brd.G, brd.B), 1f))
+                g.DrawLine(sep, r.X + Util.S(12), r.Y + Util.S(33), r.Right - Util.S(12), r.Y + Util.S(33));
         }
 
         static GraphicsPath Rounded(Rectangle r, int rad)
         {
-            int d = rad * 2;
+            int d = Math.Max(2, rad * 2);
             GraphicsPath p = new GraphicsPath();
             p.AddArc(r.X, r.Y, d, d, 180, 90);
             p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
@@ -896,7 +912,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         public GraphPanel()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
-            BackColor = Color.FromArgb(32, 34, 48);
+            BackColor = Color.FromArgb(10, 16, 26);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -904,8 +920,12 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Pen gp = new Pen(Color.FromArgb(48, 53, 72)))
+            bool term = Util.TerminalTheme();
+            Color bg = term ? Color.FromArgb(10, 14, 10) : Color.FromArgb(10, 16, 26);
+            using (SolidBrush bgB = new SolidBrush(bg)) g.FillRectangle(bgB, ClientRectangle);
+            using (Pen gp = new Pen(term ? Color.FromArgb(26, 38, 28) : Color.FromArgb(24, 38, 60)))
             {
+                gp.DashStyle = DashStyle.Dot;
                 for (int i = 1; i < 4; i++)
                 {
                     int y = ClientSize.Height * i / 4;
@@ -915,33 +935,52 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             double max = 2048;
             foreach (double v in HistD) if (v > max) max = v;
             foreach (double v in HistU) if (v > max) max = v;
-            DrawSeries(g, HistU, max, Color.FromArgb(110, 190, 255));
-            DrawSeries(g, HistD, max, Color.FromArgb(115, 222, 160));
-            using (Pen border = new Pen(Color.FromArgb(60, 66, 88)))
+            Color colUp = Color.FromArgb(56, 189, 248);
+            Color colDn = term ? Color.FromArgb(107, 251, 154) : Color.FromArgb(52, 211, 153);
+            DrawSeries(g, HistD, max, colDn, true);
+            DrawSeries(g, HistU, max, colUp, true);
+            using (Pen border = new Pen(term ? Color.FromArgb(42, 62, 46) : Color.FromArgb(28, 46, 72)))
             {
                 g.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
             }
         }
 
-        void DrawSeries(Graphics g, List<double> h, double max, Color c)
+        void DrawSeries(Graphics g, List<double> h, double max, Color c, bool fillArea)
         {
             if (h == null || h.Count < 2) return;
             int n = h.Count;
-            int pad = Util.S(5);
+            int pad = Util.S(4);
             int w = ClientSize.Width - 2 * pad;
             int hh = ClientSize.Height - 2 * pad;
             if (w < 10 || hh < 10) return;
             double step = (double)w / (n - 1);
-            using (Pen p = new Pen(c, Util.S(1.6f)))
+            PointF[] pts = new PointF[n];
+            for (int i = 0; i < n; i++)
             {
-                for (int i = 1; i < n; i++)
+                float x = pad + (float)(i * step);
+                float y = pad + hh - (float)(Math.Min(max, Math.Max(0, h[i])) / max * hh);
+                pts[i] = new PointF(x, y);
+            }
+            if (fillArea && n >= 2)
+            {
+                using (GraphicsPath ap = new GraphicsPath())
                 {
-                    float x1 = pad + (float)((i - 1) * step);
-                    float y1 = pad + hh - (float)(h[i - 1] / max * hh);
-                    float x2 = pad + (float)(i * step);
-                    float y2 = pad + hh - (float)(h[i] / max * hh);
-                    g.DrawLine(p, x1, y1, x2, y2);
+                    ap.AddLines(pts);
+                    ap.AddLine(pts[n - 1].X, pad + hh, pts[0].X, pad + hh);
+                    ap.CloseFigure();
+                    using (LinearGradientBrush lg = new LinearGradientBrush(
+                        new Rectangle(0, pad, ClientSize.Width, hh + 2),
+                        Color.FromArgb(58, c.R, c.G, c.B),
+                        Color.FromArgb(4, c.R, c.G, c.B),
+                        LinearGradientMode.Vertical))
+                    {
+                        g.FillPath(lg, ap);
+                    }
                 }
+            }
+            using (Pen p = new Pen(c, Util.S(1.75f)))
+            {
+                g.DrawLines(p, pts);
             }
         }
     }
@@ -965,14 +1004,18 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         {
             base.OnPaint(e);
             Graphics g = e.Graphics;
-            Rectangle r = new Rectangle(0, Util.S(2), ClientSize.Width, Util.S(10));
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(30, 32, 46))) g.FillRectangle(bg, r);
-            Color c = val < 0.7 ? Color.FromArgb(115, 222, 160) : (val < 0.9 ? Color.FromArgb(255, 176, 92) : Color.FromArgb(255, 118, 118));
-            int w = (int)(r.Width * val);
+            bool term = Util.TerminalTheme();
+            Rectangle r = new Rectangle(0, Util.S(1), ClientSize.Width - 1, Math.Max(6, ClientSize.Height - Util.S(2)));
+            using (SolidBrush bg = new SolidBrush(term ? Color.FromArgb(10, 15, 11) : Color.FromArgb(10, 16, 26))) g.FillRectangle(bg, r);
+            Color c = val < 0.7
+                ? (term ? Color.FromArgb(107, 251, 154) : Color.FromArgb(52, 211, 153))
+                : (val < 0.9 ? Color.FromArgb(251, 191, 36) : Color.FromArgb(248, 113, 113));
+            int w = (int)((r.Width - 2) * val);
             if (w > 1)
             {
-                using (SolidBrush f = new SolidBrush(c)) g.FillRectangle(f, r.X, r.Y, w, r.Height);
+                using (SolidBrush f = new SolidBrush(c)) g.FillRectangle(f, r.X + 1, r.Y + 1, w, Math.Max(2, r.Height - 2));
             }
+            using (Pen brd = new Pen(term ? Color.FromArgb(42, 62, 46) : Color.FromArgb(28, 46, 72))) g.DrawRectangle(brd, r);
         }
     }
 
@@ -1043,20 +1086,20 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Util.TerminalTheme() ? Color.FromArgb(16, 20, 16) : Color.FromArgb(24, 24, 34);
+            BackColor = Util.TerminalTheme() ? Color.FromArgb(10, 14, 10) : Color.FromArgb(8, 13, 20);
             Size = new Size(Util.S(1400), Util.S(46));
             Font = new Font(Util.FontName(), Util.S(9f) * 4f / 3f, FontStyle.Bold, GraphicsUnit.Pixel);
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.None;
 
-            LClock = Mk(10, 100, Color.FromArgb(110, 190, 255));
-            LBatt = Mk(118, 170, Color.FromArgb(115, 222, 160));
-            LTemp = Mk(294, 120, Color.FromArgb(115, 222, 160));
+            LClock = Mk(10, 100, Color.FromArgb(56, 189, 248));
+            LBatt = Mk(118, 170, Color.FromArgb(52, 211, 153));
+            LTemp = Mk(294, 120, Color.FromArgb(255, 138, 115));
             LNet = Mk(420, 240, Color.White);
-            LSys = Mk(666, 220, Color.FromArgb(168, 174, 196));
-            LWx = Mk(892, 240, Color.FromArgb(110, 190, 255));
-            LDisk = Mk(1138, 130, Color.FromArgb(168, 174, 196));
-            LOpen = Mk(0, 110, Color.FromArgb(110, 190, 255));
+            LSys = Mk(666, 220, Color.FromArgb(180, 198, 220));
+            LWx = Mk(892, 240, Color.FromArgb(56, 189, 248));
+            LDisk = Mk(1138, 130, Color.FromArgb(180, 198, 220));
+            LOpen = Mk(0, 110, Color.FromArgb(56, 189, 248));
             LOpen.Text = Lang.T("fly.dash");
             LOpen.Cursor = Cursors.Hand;
             LOpen.Click += delegate { if (OpenFull != null) OpenFull(); };
@@ -1282,9 +1325,9 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         // ---------- warna (menyesuaikan tema gelap/terang taskbar; theme.txt "terminal" = palet fosfor SAZAI) ----------
         Color ColText { get { if (termTheme) return Color.FromArgb(224, 228, 220); return light ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245); } }
-        Color ColDown { get { if (termTheme) return Color.FromArgb(107, 251, 154); return light ? Color.FromArgb(13, 122, 62) : Color.FromArgb(118, 228, 166); } }
-        Color ColUp { get { if (termTheme) return Color.FromArgb(172, 207, 184); return light ? Color.FromArgb(22, 86, 196) : Color.FromArgb(124, 192, 255); } }
-        Color ColGood { get { if (termTheme) return Color.FromArgb(107, 251, 154); return light ? Color.FromArgb(13, 122, 62) : Color.FromArgb(118, 228, 166); } }
+        Color ColDown { get { if (termTheme) return Color.FromArgb(107, 251, 154); return light ? Color.FromArgb(13, 122, 62) : Color.FromArgb(52, 211, 153); } }
+        Color ColUp { get { if (termTheme) return Color.FromArgb(88, 204, 255); return light ? Color.FromArgb(22, 86, 196) : Color.FromArgb(56, 189, 248); } }
+        Color ColGood { get { if (termTheme) return Color.FromArgb(107, 251, 154); return light ? Color.FromArgb(13, 122, 62) : Color.FromArgb(52, 211, 153); } }
         Color ColBad { get { if (termTheme) return Color.FromArgb(255, 180, 171); return light ? Color.FromArgb(186, 28, 28) : Color.FromArgb(255, 128, 128); } }
         Color ColWarm { get { if (termTheme) return Color.FromArgb(255, 220, 150); return light ? Color.FromArgb(168, 92, 0) : Color.FromArgb(255, 200, 100); } }
         Color ColPct { get { return BattState == 2 ? ColBad : (BattState == 1 ? ColGood : ColText); } }
@@ -1493,8 +1536,9 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                     float gap = em * 0.18f;
                     float y1 = (h - (2f * lineH + gap)) / 2f - em * 0.12f;   // koreksi: descender bikin teks tampak rendah
                     float y2 = y1 + lineH + gap;
-                    DrawTxt(g, TxtDown, ColDown, padL, y1);
-                    DrawTxt(g, TxtUp, ColUp, padL, y2);
+                    // Baris atas = Upload (↑), baris bawah = Download (↓)
+                    DrawTxt(g, TxtUp, ColUp, padL, y1);
+                    DrawTxt(g, TxtDown, ColDown, padL, y2);
                     if (hasBatt)
                     {
                         float x2 = padL + w1 + colGap;
@@ -1598,13 +1642,15 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         void StyleBtn(Button b)
         {
+            bool term = Util.TerminalTheme();
             b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
-            b.BackColor = Color.FromArgb(96, 165, 250);
-            b.ForeColor = Color.FromArgb(14, 18, 32);
-            b.Font = new Font(Util.FontName(), Util.S(9.5f) * 4f / 3f, FontStyle.Bold, GraphicsUnit.Pixel);
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = term ? Color.FromArgb(62, 92, 68) : Color.FromArgb(42, 74, 114);
+            b.BackColor = term ? Color.FromArgb(20, 34, 24) : Color.FromArgb(20, 34, 56);
+            b.ForeColor = term ? Color.FromArgb(107, 251, 154) : Color.FromArgb(56, 189, 248);
+            b.Font = new Font(Util.FontName(), Util.S(9.25f) * 4f / 3f, FontStyle.Bold, GraphicsUnit.Pixel);
             b.Cursor = Cursors.Hand;
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(130, 185, 255);
+            b.FlatAppearance.MouseOverBackColor = term ? Color.FromArgb(30, 50, 35) : Color.FromArgb(30, 52, 84);
         }
 
         public FlyoutPanel()
@@ -1615,20 +1661,21 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(Util.S(340), Util.S(600));
-            BackColor = Color.FromArgb(28, 30, 42);
+            bool term = Util.TerminalTheme();
+            BackColor = term ? Color.FromArgb(10, 14, 10) : Color.FromArgb(8, 13, 20);
             DoubleBuffered = true;
 
-            Color accent = Color.FromArgb(110, 190, 255);
-            Color dim = Color.FromArgb(160, 166, 190);
-            Color sub = Color.FromArgb(188, 194, 214);
+            Color accent = term ? Color.FromArgb(107, 251, 154) : Color.FromArgb(56, 189, 248);
+            Color dim = term ? Color.FromArgb(118, 138, 122) : Color.FromArgb(126, 147, 171);
+            Color sub = term ? Color.FromArgb(172, 207, 184) : Color.FromArgb(180, 198, 220);
 
-            Mk("RESOURCE MONITORING", 16, 12, 300, 18, accent, 9.5f, FontStyle.Bold);
+            Mk("SAZ \u25AE RESOURCE MONITOR", 16, 12, 300, 18, accent, 9.5f, FontStyle.Bold);
             LTitle = Mk("", 16, 32, 308, 18, dim, 9f, FontStyle.Regular);
             Mk(Lang.T("fly.batt"), 16, 60, 200, 16, dim, 8.5f, FontStyle.Bold);
             LBatt = Mk("", 16, 76, 308, 36, Color.White, 19f, FontStyle.Bold);
             LBatt2 = Mk("", 16, 114, 308, 18, sub, 9.5f, FontStyle.Regular);
-            LBatt3 = Mk("", 16, 134, 308, 18, Color.FromArgb(115, 222, 160), 9.5f, FontStyle.Bold);
-            Mk("INTERNET", 16, 162, 200, 16, dim, 8.5f, FontStyle.Bold);
+            LBatt3 = Mk("", 16, 134, 308, 18, Color.FromArgb(52, 211, 153), 9.5f, FontStyle.Bold);
+            Mk("INTERNET (\u2191 UNGGAH / \u2193 UNDUH)", 16, 162, 240, 16, dim, 8.5f, FontStyle.Bold);
             LNet = Mk("", 16, 178, 308, 24, Color.White, 11f, FontStyle.Bold);
             LNet2 = Mk("", 16, 202, 308, 18, sub, 9f, FontStyle.Regular);
             Mk(Lang.T("fly.sys"), 16, 230, 200, 16, dim, 8.5f, FontStyle.Bold);
@@ -1669,10 +1716,13 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             VisibleChanged += delegate { Dbg.Log("flyout Visible=" + Visible); };
             Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(64, 70, 94), Util.S(1f)))
-                {
+                bool tm = Util.TerminalTheme();
+                Color topC = tm ? Color.FromArgb(107, 251, 154) : Color.FromArgb(56, 189, 248);
+                Color brdC = tm ? Color.FromArgb(42, 62, 46) : Color.FromArgb(28, 46, 72);
+                using (SolidBrush tb = new SolidBrush(topC))
+                    e.Graphics.FillRectangle(tb, 0, 0, ClientSize.Width, Math.Max(2, Util.S(2)));
+                using (Pen p = new Pen(brdC, Util.S(1f)))
                     e.Graphics.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-                }
             };
         }
     }
@@ -1690,13 +1740,13 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             }
             catch { return false; }
         }
-        static Color CText { get { return TermTheme() ? Color.FromArgb(224, 228, 220) : Color.White; } }
-        static Color CSub { get { return TermTheme() ? Color.FromArgb(172, 207, 184) : Color.FromArgb(188, 194, 214); } }
-        static Color CDim { get { return TermTheme() ? Color.FromArgb(134, 148, 134) : Color.FromArgb(160, 166, 190); } }
-        static Color CAccent { get { return TermTheme() ? Color.FromArgb(107, 251, 154) : Color.FromArgb(110, 190, 255); } }
-        static Color CGood { get { return TermTheme() ? Color.FromArgb(107, 251, 154) : Color.FromArgb(115, 222, 160); } }
-        static Color CWarn { get { return TermTheme() ? Color.FromArgb(255, 220, 150) : Color.FromArgb(255, 176, 92); } }
-        static Color CBad { get { return TermTheme() ? Color.FromArgb(255, 180, 171) : Color.FromArgb(255, 118, 118); } }
+        static Color CText { get { return TermTheme() ? Color.FromArgb(226, 245, 231) : Color.FromArgb(241, 245, 249); } }
+        static Color CSub { get { return TermTheme() ? Color.FromArgb(172, 207, 184) : Color.FromArgb(180, 198, 220); } }
+        static Color CDim { get { return TermTheme() ? Color.FromArgb(118, 138, 122) : Color.FromArgb(126, 147, 171); } }
+        static Color CAccent { get { return TermTheme() ? Color.FromArgb(107, 251, 154) : Color.FromArgb(56, 189, 248); } }
+        static Color CGood { get { return TermTheme() ? Color.FromArgb(107, 251, 154) : Color.FromArgb(52, 211, 153); } }
+        static Color CWarn { get { return TermTheme() ? Color.FromArgb(255, 220, 150) : Color.FromArgb(251, 191, 36); } }
+        static Color CBad { get { return TermTheme() ? Color.FromArgb(255, 180, 171) : Color.FromArgb(248, 113, 113); } }
 
         // ---------- label ----------
         Label lblClock;
@@ -1708,6 +1758,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         Label lblDiskIo;
         Button btnWx;
         GraphPanel netGraph;
+        BarPanel barBatt, barCpu, barRam;
         // kartu SUHU (rata-rata semua sensor + daftar sensor)
         Label lblTempAvg, lblTempStat, lblTempList, lblTempAux;
         Button btnTemp;
@@ -1732,7 +1783,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         string battPctShort = "\u2014", battWShort = "0,0";
         bool battCharging = false;
         double battPctVal = 100;
-        string netShort = "\u2193 0 B/s \u2191 0 B/s";
+        string netShort = "\u2191 0 B/s \u2193 0 B/s";
         string sysShort = "CPU \u2014%";
         // widget taskbar: teks suhu rata-rata (kosong bila kolektor belum aktif)
         string tempShort = "";
@@ -1835,12 +1886,12 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         public DashboardForm()
         {
-            Text = "Resource Monitoring — Windows 11";
+            Text = "SAZAI Resource Monitor v2.0 — Windows 11";
             ClientSize = new Size(Util.S(1330), Util.S(806));
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Util.TerminalTheme() ? Color.FromArgb(16, 20, 16) : Color.FromArgb(24, 24, 34);
+            BackColor = Util.TerminalTheme() ? Color.FromArgb(10, 14, 10) : Color.FromArgb(8, 13, 20);
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.None;   // semua ukuran diskalakan eksplisit lewat Util.S (DPI sistem)
             Font = new Font(Util.FontName(), Util.S(9.75f) * 4f / 3f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -1924,75 +1975,78 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             return l;
         }
 
-        CardPanel MkCard(int x, int y, int w, int h)
+        CardPanel MkCard(int x, int y, int w, int h, Color accent)
         {
             CardPanel p = new CardPanel();
             p.Location = new Point(Util.S(x), Util.S(y));
             p.Size = new Size(Util.S(w), Util.S(h));
+            p.AccentColor = accent;
             Controls.Add(p);
             return p;
         }
 
         void BuildUi()
         {
-            // ===== header =====
-            MkLabel(this, "RESOURCE MONITORING", 20, 12, 420, 28, CText, 14.5f, FontStyle.Bold);
-            MkLabel(this, Lang.T("hdr.sub"), 20, 46, 600, 20, CSub, 9.5f, FontStyle.Regular);
-            lblClock = MkLabel(this, "", 1050, 14, 260, 30, CAccent, 12.5f, FontStyle.Bold);
+            // ===== header (Stitch Tactical Command Bar) =====
+            MkLabel(this, "SAZ \u25AE RESOURCE MONITOR", 20, 12, 420, 28, CText, 14.5f, FontStyle.Bold);
+            MkLabel(this, Lang.T("hdr.sub"), 20, 44, 620, 20, CSub, 9.25f, FontStyle.Regular);
+            lblClock = MkLabel(this, "", 1020, 14, 290, 30, CAccent, 12.0f, FontStyle.Bold);
             lblClock.TextAlign = ContentAlignment.MiddleRight;
 
             Button btnBar = new Button();
             btnBar.Text = "📌 Bar";
             btnBar.Location = new Point(Util.S(448), Util.S(14));
-            btnBar.Size = new Size(Util.S(74), Util.S(30));
+            btnBar.Size = new Size(Util.S(78), Util.S(30));
             StyleButton(btnBar);
             btnBar.Click += delegate { EnterBarMode(); };
             Controls.Add(btnBar);
 
             Button btnTray = new Button();
             btnTray.Text = "🔔 Tray";
-            btnTray.Location = new Point(Util.S(526), Util.S(14));
-            btnTray.Size = new Size(Util.S(74), Util.S(30));
+            btnTray.Location = new Point(Util.S(532), Util.S(14));
+            btnTray.Size = new Size(Util.S(78), Util.S(30));
             StyleButton(btnTray);
             btnTray.Click += delegate { EnterTrayMode(); };
             Controls.Add(btnTray);
 
             Button btnTask = new Button();
             btnTask.Text = "📊 Taskbar";
-            btnTask.Location = new Point(Util.S(604), Util.S(14));
-            btnTask.Size = new Size(Util.S(94), Util.S(30));
+            btnTask.Location = new Point(Util.S(616), Util.S(14));
+            btnTask.Size = new Size(Util.S(102), Util.S(30));
             StyleButton(btnTask);
             btnTask.Click += delegate { EnterTaskbarMode(); };
             Controls.Add(btnTask);
 
-            // tata letak dipadatkan supaya seluruh jendela muat di area kerja layar (tidak tertutup taskbar)
-
-            // ===== kartu BATERAI =====
-            CardPanel cardB = MkCard(20, 72, 460, 232);
-            MkLabel(cardB, Lang.T("card.batt"), 18, 12, 200, 18, CAccent, 9.5f, FontStyle.Bold);
-            MkLabel(cardB, Lang.T("batt.remain"), 292, 34, 148, 15, CDim, 8.5f, FontStyle.Regular).TextAlign = ContentAlignment.MiddleRight;
-            lblBattPct = MkLabel(cardB, "—%", 272, 48, 168, 60, CText, 32f, FontStyle.Bold);
+            // ===== kartu BATERAI (Accent Amber #FBBF24) =====
+            CardPanel cardB = MkCard(20, 72, 460, 232, Color.FromArgb(251, 191, 36));
+            MkLabel(cardB, Lang.T("card.batt"), 18, 8, 220, 18, CWarn, 9.5f, FontStyle.Bold);
+            MkLabel(cardB, Lang.T("batt.remain"), 292, 36, 148, 15, CDim, 8.25f, FontStyle.Bold).TextAlign = ContentAlignment.MiddleRight;
+            lblBattPct = MkLabel(cardB, "—%", 272, 50, 168, 52, CText, 29f, FontStyle.Bold);
             lblBattPct.TextAlign = ContentAlignment.MiddleRight;
-            lblBattState = MkLabel(cardB, "Status: …", 18, 40, 250, 20, CSub, 9.5f, FontStyle.Regular);
-            MkLabel(cardB, Lang.T("batt.pnow"), 18, 62, 250, 15, CDim, 8.5f, FontStyle.Regular);
-            lblBattWatt = MkLabel(cardB, "— W", 18, 76, 250, 36, CText, 21f, FontStyle.Bold);
-            lblBattRate = MkLabel(cardB, Lang.T("batt.rate.init"), 18, 114, 424, 19, CSub, 9.5f, FontStyle.Regular);
-            lblBattVolt = MkLabel(cardB, Lang.T("batt.volt.init"), 18, 134, 424, 19, CSub, 9.5f, FontStyle.Regular);
-            lblBattCap = MkLabel(cardB, Lang.T("batt.energy.init"), 18, 154, 424, 19, CSub, 9.5f, FontStyle.Regular);
-            lblBattHealth = MkLabel(cardB, Lang.T("batt.health.init"), 18, 174, 424, 19, CSub, 9.5f, FontStyle.Regular);
+            lblBattState = MkLabel(cardB, "Status: …", 18, 38, 250, 19, CSub, 9.25f, FontStyle.Regular);
+            MkLabel(cardB, Lang.T("batt.pnow"), 18, 58, 250, 15, CDim, 8.25f, FontStyle.Bold);
+            lblBattWatt = MkLabel(cardB, "— W", 18, 72, 250, 32, CText, 19.5f, FontStyle.Bold);
+            barBatt = new BarPanel();
+            barBatt.Location = new Point(Util.S(18), Util.S(106));
+            barBatt.Size = new Size(Util.S(424), Util.S(8));
+            cardB.Controls.Add(barBatt);
+            lblBattRate = MkLabel(cardB, Lang.T("batt.rate.init"), 18, 118, 424, 18, CSub, 9.25f, FontStyle.Regular);
+            lblBattVolt = MkLabel(cardB, Lang.T("batt.volt.init"), 18, 137, 424, 18, CSub, 9.25f, FontStyle.Regular);
+            lblBattCap = MkLabel(cardB, Lang.T("batt.energy.init"), 18, 156, 424, 18, CSub, 9.25f, FontStyle.Regular);
+            lblBattHealth = MkLabel(cardB, Lang.T("batt.health.init"), 18, 175, 424, 18, CSub, 9.25f, FontStyle.Regular);
             lblBattEst = MkLabel(cardB, Lang.T("batt.est.init"), 18, 198, 424, 22, CAccent, 9.5f, FontStyle.Bold);
 
-            // ===== kartu CUACA =====
-            CardPanel cardW = MkCard(500, 72, 460, 232);
-            MkLabel(cardW, Lang.T("card.wx"), 18, 12, 200, 18, CAccent, 9.5f, FontStyle.Bold);
-            lblWxCity = MkLabel(cardW, Lang.T("wx.loading"), 18, 40, 260, 24, CText, 11.5f, FontStyle.Bold);
-            lblWxTemp = MkLabel(cardW, "—", 272, 48, 168, 60, CText, 32f, FontStyle.Bold);
+            // ===== kartu CUACA (Accent Sky Cyan #38BDF8) =====
+            CardPanel cardW = MkCard(500, 72, 460, 232, Color.FromArgb(56, 189, 248));
+            MkLabel(cardW, Lang.T("card.wx"), 18, 8, 220, 18, CAccent, 9.5f, FontStyle.Bold);
+            lblWxCity = MkLabel(cardW, Lang.T("wx.loading"), 18, 40, 260, 24, CText, 11.25f, FontStyle.Bold);
+            lblWxTemp = MkLabel(cardW, "—", 272, 48, 168, 60, CText, 31f, FontStyle.Bold);
             lblWxTemp.TextAlign = ContentAlignment.MiddleRight;
             lblWxDesc = MkLabel(cardW, "—", 18, 66, 252, 38, CSub, 10f, FontStyle.Regular);
-            lblWxFeels = MkLabel(cardW, Lang.T("wx.feels.init"), 18, 108, 252, 19, CSub, 9.5f, FontStyle.Regular);
-            lblWxHum = MkLabel(cardW, Lang.T("wx.hum.init"), 18, 128, 252, 19, CSub, 9.5f, FontStyle.Regular);
-            lblWxWind = MkLabel(cardW, Lang.T("wx.wind.init"), 18, 148, 252, 19, CSub, 9.5f, FontStyle.Regular);
-            lblWxMinMax = MkLabel(cardW, Lang.T("wx.today.init"), 18, 168, 252, 19, CSub, 9.5f, FontStyle.Regular);
+            lblWxFeels = MkLabel(cardW, Lang.T("wx.feels.init"), 18, 108, 252, 19, CSub, 9.25f, FontStyle.Regular);
+            lblWxHum = MkLabel(cardW, Lang.T("wx.hum.init"), 18, 128, 252, 19, CSub, 9.25f, FontStyle.Regular);
+            lblWxWind = MkLabel(cardW, Lang.T("wx.wind.init"), 18, 148, 252, 19, CSub, 9.25f, FontStyle.Regular);
+            lblWxMinMax = MkLabel(cardW, Lang.T("wx.today.init"), 18, 168, 252, 19, CSub, 9.25f, FontStyle.Regular);
             lblWxUpdated = MkLabel(cardW, "", 18, 198, 300, 18, CDim, 8.5f, FontStyle.Regular);
             btnWx = new Button();
             btnWx.Text = Lang.T("wx.reload");
@@ -2002,12 +2056,12 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             btnWx.Click += delegate { LoadWeatherAsync(); };
             cardW.Controls.Add(btnWx);
 
-            // ===== kartu SUHU (semua sensor termal + rata-rata keseluruhan) =====
-            CardPanel cardT = MkCard(980, 72, 330, 232);
-            MkLabel(cardT, Lang.T("card.temp"), 18, 12, 200, 18, CAccent, 9.5f, FontStyle.Bold);
-            lblTempAvg = MkLabel(cardT, "\u2014 \u00B0C", 18, 32, 240, 44, CAccent, 24f, FontStyle.Bold);
-            lblTempStat = MkLabel(cardT, "Sensor: \u2014", 18, 80, 294, 17, CSub, 9.5f, FontStyle.Regular);
-            lblTempList = MkLabel(cardT, Lang.T("temp.needadmin"), 18, 98, 294, 66, CSub, 9.25f, FontStyle.Regular);
+            // ===== kartu SUHU (Accent Coral/Rose #F87171) =====
+            CardPanel cardT = MkCard(980, 72, 330, 232, Color.FromArgb(248, 113, 113));
+            MkLabel(cardT, Lang.T("card.temp"), 18, 8, 200, 18, Color.FromArgb(255, 138, 115), 9.5f, FontStyle.Bold);
+            lblTempAvg = MkLabel(cardT, "\u2014 \u00B0C", 18, 36, 240, 42, CAccent, 24f, FontStyle.Bold);
+            lblTempStat = MkLabel(cardT, "Sensor: \u2014", 18, 80, 294, 17, CSub, 9.25f, FontStyle.Regular);
+            lblTempList = MkLabel(cardT, Lang.T("temp.needadmin"), 18, 98, 294, 66, CSub, 9.0f, FontStyle.Regular);
             lblTempAux = MkLabel(cardT, "", 18, 166, 294, 32, CDim, 8.75f, FontStyle.Regular);
             btnTemp = new Button();
             btnTemp.Text = Lang.T("temp.activate");
@@ -2017,38 +2071,47 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             btnTemp.Click += delegate { StartTempSvc(); };
             cardT.Controls.Add(btnTemp);
 
-            // ===== kartu INTERNET (pemakaian real-time) =====
-            CardPanel cardI = MkCard(20, 314, 660, 250);
-            MkLabel(cardI, Lang.T("card.net"), 18, 12, 420, 18, CAccent, 9.5f, FontStyle.Bold);
-            lblAdapter = MkLabel(cardI, Lang.T("net.adapter.init"), 18, 38, 624, 22, CSub, 9.5f, FontStyle.Regular);
-            lblNetDown = MkLabel(cardI, "↓ 0 B/s", 18, 68, 300, 44, CGood, 23f, FontStyle.Bold);
-            lblNetUp = MkLabel(cardI, "↑ 0 B/s", 18, 112, 300, 44, CAccent, 23f, FontStyle.Bold);
-            lblIp = MkLabel(cardI, Lang.T("net.ip.init"), 18, 164, 300, 19, CSub, 9.5f, FontStyle.Regular);
-            lblIsp = MkLabel(cardI, "ISP: …", 18, 184, 300, 22, CSub, 9.5f, FontStyle.Regular);
-            lblNetSesi = MkLabel(cardI, Lang.T("net.session.init"), 330, 70, 310, 19, CSub, 9.5f, FontStyle.Regular);
-            lblNetPuncak = MkLabel(cardI, Lang.T("net.peak.init"), 330, 92, 310, 19, CSub, 9.5f, FontStyle.Regular);
-            lblNetBoot = MkLabel(cardI, Lang.T("net.boot.init"), 330, 114, 310, 19, CSub, 9.5f, FontStyle.Regular);
+            // ===== kartu INTERNET (↑ UPLOAD DI ATAS, ↓ DOWNLOAD DI BAWAH) =====
+            CardPanel cardI = MkCard(20, 314, 660, 250, Color.FromArgb(52, 211, 153));
+            MkLabel(cardI, Lang.T("card.net"), 18, 8, 440, 18, CGood, 9.5f, FontStyle.Bold);
+            lblAdapter = MkLabel(cardI, Lang.T("net.adapter.init"), 18, 38, 624, 20, CSub, 9.25f, FontStyle.Regular);
+            MkLabel(cardI, "TX \u00B7 UNGGAH (UPLOAD)", 18, 60, 280, 14, CDim, 8.0f, FontStyle.Bold);
+            lblNetUp = MkLabel(cardI, "↑ 0 B/s", 18, 74, 300, 38, Color.FromArgb(56, 189, 248), 22.5f, FontStyle.Bold);
+            MkLabel(cardI, "RX \u00B7 UNDUH (DOWNLOAD)", 18, 114, 280, 14, CDim, 8.0f, FontStyle.Bold);
+            lblNetDown = MkLabel(cardI, "↓ 0 B/s", 18, 128, 300, 38, CGood, 22.5f, FontStyle.Bold);
+            lblIp = MkLabel(cardI, Lang.T("net.ip.init"), 18, 174, 300, 19, CSub, 9.25f, FontStyle.Regular);
+            lblIsp = MkLabel(cardI, "ISP: …", 18, 194, 300, 22, CSub, 9.25f, FontStyle.Regular);
+            lblNetSesi = MkLabel(cardI, Lang.T("net.session.init"), 330, 64, 310, 19, CSub, 9.25f, FontStyle.Regular);
+            lblNetPuncak = MkLabel(cardI, Lang.T("net.peak.init"), 330, 86, 310, 19, CSub, 9.25f, FontStyle.Regular);
+            lblNetBoot = MkLabel(cardI, Lang.T("net.boot.init"), 330, 108, 310, 19, CSub, 9.25f, FontStyle.Regular);
             netGraph = new GraphPanel();
-            netGraph.Location = new Point(Util.S(330), Util.S(140));
-            netGraph.Size = new Size(Util.S(310), Util.S(74));
+            netGraph.Location = new Point(Util.S(330), Util.S(134));
+            netGraph.Size = new Size(Util.S(310), Util.S(80));
             cardI.Controls.Add(netGraph);
-            lblNetHint = MkLabel(cardI, Lang.T("net.graph.hint"), 330, 220, 310, 18, CDim, 8.5f, FontStyle.Regular);
+            lblNetHint = MkLabel(cardI, Lang.T("net.graph.hint"), 330, 220, 310, 18, CDim, 8.25f, FontStyle.Regular);
 
-            // ===== kartu SISTEM =====
-            CardPanel cardS = MkCard(700, 314, 260, 250);
-            MkLabel(cardS, Lang.T("card.sys"), 16, 12, 220, 18, CAccent, 9.5f, FontStyle.Bold);
-            lblCpu = MkLabel(cardS, "CPU —%", 16, 40, 228, 28, CText, 15f, FontStyle.Bold);
-            lblRam = MkLabel(cardS, "RAM —", 16, 70, 228, 28, CText, 15f, FontStyle.Bold);
-            lblUptime = MkLabel(cardS, Lang.T("sys.up.init"), 16, 108, 228, 19, CSub, 9.5f, FontStyle.Regular);
-            lblDisk = MkLabel(cardS, "C: —", 16, 128, 228, 38, CSub, 9.5f, FontStyle.Regular);
-            lblPc = MkLabel(cardS, "PC: —", 16, 168, 228, 19, CSub, 9.5f, FontStyle.Regular);
-            lblOs = MkLabel(cardS, "", 16, 190, 228, 50, CDim, 8.5f, FontStyle.Regular);
+            // ===== kartu SISTEM (Accent Violet #A78BFA) =====
+            CardPanel cardS = MkCard(700, 314, 260, 250, Color.FromArgb(167, 139, 250));
+            MkLabel(cardS, Lang.T("card.sys"), 16, 8, 220, 18, Color.FromArgb(167, 139, 250), 9.5f, FontStyle.Bold);
+            lblCpu = MkLabel(cardS, "CPU —%", 16, 38, 228, 24, CText, 14.5f, FontStyle.Bold);
+            barCpu = new BarPanel();
+            barCpu.Location = new Point(Util.S(16), Util.S(63));
+            barCpu.Size = new Size(Util.S(228), Util.S(7));
+            cardS.Controls.Add(barCpu);
+            lblRam = MkLabel(cardS, "RAM —", 16, 75, 228, 24, CText, 14.5f, FontStyle.Bold);
+            barRam = new BarPanel();
+            barRam.Location = new Point(Util.S(16), Util.S(100));
+            barRam.Size = new Size(Util.S(228), Util.S(7));
+            cardS.Controls.Add(barRam);
+            lblUptime = MkLabel(cardS, Lang.T("sys.up.init"), 16, 114, 228, 19, CSub, 9.25f, FontStyle.Regular);
+            lblDisk = MkLabel(cardS, "C: —", 16, 134, 228, 36, CSub, 9.25f, FontStyle.Regular);
+            lblPc = MkLabel(cardS, "PC: —", 16, 172, 228, 19, CSub, 9.25f, FontStyle.Regular);
+            lblOs = MkLabel(cardS, "", 16, 192, 228, 48, CDim, 8.25f, FontStyle.Regular);
 
-            // ===== kartu PENYIMPANAN =====
-            CardPanel cardSt = MkCard(20, 574, 1290, 200);
-            MkLabel(cardSt, Lang.T("card.stor"), 18, 12, 260, 18, CAccent, 9.5f, FontStyle.Bold);
-            lblDiskIo = MkLabel(cardSt, Lang.T("stor.io.init"), 18, 38, 1254, 19, CSub, 9.5f, FontStyle.Regular);
-            // 3 drive sejajar (kartu lebar penuh) supaya baris 3 seimbang dengan baris lain
+            // ===== kartu PENYIMPANAN (Accent Cyan #38BDF8) =====
+            CardPanel cardSt = MkCard(20, 574, 1290, 200, Color.FromArgb(56, 189, 248));
+            MkLabel(cardSt, Lang.T("card.stor"), 18, 8, 260, 18, CAccent, 9.5f, FontStyle.Bold);
+            lblDiskIo = MkLabel(cardSt, Lang.T("stor.io.init"), 18, 40, 1254, 19, CSub, 9.5f, FontStyle.Regular);
             for (int i = 0; i < 3; i++)
             {
                 int cx = 18 + i * 424;
@@ -2060,9 +2123,9 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 driveUis.Add(new DriveUi(dl, bar));
             }
 
-            // ===== kartu GPU · NPU · CPU =====
-            CardPanel cardG = MkCard(980, 314, 330, 250);
-            MkLabel(cardG, Lang.T("card.gpu"), 18, 12, 300, 18, CAccent, 9.5f, FontStyle.Bold);
+            // ===== kartu GPU · NPU · CPU (Accent Violet #A78BFA) =====
+            CardPanel cardG = MkCard(980, 314, 330, 250, Color.FromArgb(167, 139, 250));
+            MkLabel(cardG, Lang.T("card.gpu"), 18, 8, 300, 18, Color.FromArgb(167, 139, 250), 9.5f, FontStyle.Bold);
             lblGpu1 = MkLabel(cardG, Lang.T("gpu.loading"), 18, 38, 294, 20, CText, 9.5f, FontStyle.Bold);
             lblGpu1d = MkLabel(cardG, "", 18, 58, 294, 18, CSub, 8.75f, FontStyle.Regular);
             lblGpu2 = MkLabel(cardG, "", 18, 84, 294, 20, CText, 9.5f, FontStyle.Bold);
@@ -2071,18 +2134,20 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             lblNpuD = MkLabel(cardG, "", 18, 152, 294, 18, CSub, 8.75f, FontStyle.Regular);
             lblCpuInfo = MkLabel(cardG, "", 18, 186, 294, 20, CText, 9.5f, FontStyle.Bold);
 
-            MkLabel(this, "Resource Monitoring v1.4.0 \u00B7 C# WinForms native", 970, 782, 340, 16, CDim, 8.5f, FontStyle.Regular).TextAlign = ContentAlignment.MiddleRight;
+            MkLabel(this, "SAZAI Resource Monitor v2.0 \u00B7 Stitch Tactical Edition", 930, 782, 380, 16, CDim, 8.5f, FontStyle.Regular).TextAlign = ContentAlignment.MiddleRight;
         }
 
         void StyleButton(Button b)
         {
+            bool term = Util.TerminalTheme();
             b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
-            b.BackColor = Color.FromArgb(96, 165, 250);
-            b.ForeColor = Color.FromArgb(14, 18, 32);
-            b.Font = new Font(Util.FontName(), Util.S(9.5f) * 4f / 3f, FontStyle.Bold, GraphicsUnit.Pixel);
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = term ? Color.FromArgb(62, 92, 68) : Color.FromArgb(42, 74, 114);
+            b.BackColor = term ? Color.FromArgb(20, 34, 24) : Color.FromArgb(20, 34, 56);
+            b.ForeColor = term ? Color.FromArgb(107, 251, 154) : Color.FromArgb(56, 189, 248);
+            b.Font = new Font(Util.FontName(), Util.S(9.25f) * 4f / 3f, FontStyle.Bold, GraphicsUnit.Pixel);
             b.Cursor = Cursors.Hand;
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(130, 185, 255);
+            b.FlatAppearance.MouseOverBackColor = term ? Color.FromArgb(30, 50, 35) : Color.FromArgb(30, 52, 84);
         }
 
         // ================= MODE BAR =================
@@ -3032,6 +3097,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 int pct = (int)Math.Round(pctD);
 
                 lblBattPct.Text = string.Format(CultureInfo.CurrentCulture, "{0:0.#}%", pctD);
+                if (barBatt != null) barBatt.Value = pctD / 100.0;
 
                 string state;
                 if (charging && pct < 100) state = Lang.T("batt.charging");
@@ -3244,7 +3310,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             lblNetSesi.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.session"), Util.FmtBytes(sessIn), Util.FmtBytes(sessOut));
             lblNetPuncak.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.peak"), Util.FmtRate(peakD), Util.FmtRate(peakU));
             lblNetBoot.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.boot"), Util.FmtBytes(tot[0]), Util.FmtBytes(tot[1]));
-            netShort = string.Format(CultureInfo.CurrentCulture, "\u2193 {0} \u2191 {1}", Util.FmtRate(emaD), Util.FmtRate(emaU));
+            netShort = string.Format(CultureInfo.CurrentCulture, "\u2191 {0} \u2193 {1}", Util.FmtRate(emaU), Util.FmtRate(emaD));
         }
 
         // ================= PENYIMPANAN =================
@@ -3415,6 +3481,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                         double cpu = 100.0 * (1.0 - (double)dIdle / (double)dTotal);
                         if (cpu < 0) cpu = 0; if (cpu > 100) cpu = 100;
                         lblCpu.Text = string.Format(CultureInfo.CurrentCulture, "CPU {0:0}%", cpu);
+                        if (barCpu != null) barCpu.Value = cpu / 100.0;
                         cpuPctVal = cpu;
                     }
                 }
@@ -3429,6 +3496,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 double usedGb = (mem.ullTotalPhys - mem.ullAvailPhys) / 1073741824.0;
                 lblRam.Text = string.Format(CultureInfo.CurrentCulture, "RAM {0:0.0}/{1:0.0} GB", usedGb, totalGb);
                 double ramPct = totalGb > 0 ? (usedGb / totalGb) * 100.0 : 0;
+                if (barRam != null) barRam.Value = ramPct / 100.0;
                 ramPctVal = ramPct;
                 if (ramPct >= 90 && (DateTime.Now - alertRamAt).TotalMinutes > 10 && trayIcon != null)
                 {
