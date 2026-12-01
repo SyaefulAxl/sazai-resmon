@@ -25,6 +25,8 @@ WizardStyle=modern
 SetupIconFile=..\assets\rm-icon.ico
 UninstallDisplayName=Resource Monitoring
 UninstallDisplayIcon={app}\ResourceMonitoring.exe
+; Replace the v1.x log: appending would keep its unconditional task deletion.
+UninstallLogMode=overwrite
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

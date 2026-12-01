@@ -3706,47 +3706,46 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 #if !NO_WINRT
         // posisi perangkat sungguhan (Windows Location Services / GPS-Wi-Fi): akurasi tinggi,
         // di-cache 10 menit supaya pemanggilan tiap 5 menit tidak membangunkan sensor terus-menerus
-        static double devLat = 0, devLon = 0;
-        static DateTime devAt = DateTime.MinValue;
+        static Tuple<double, double> deviceLocation;
+        static DateTime deviceLocationAt;
 
-        static bool TryGetDeviceLocation(out double lat, out double lon)
+        async Task<Tuple<double, double>> GetDeviceLocationAsync()
         {
-            lat = 0; lon = 0;
-            if (devAt != DateTime.MinValue && (DateTime.UtcNow - devAt).TotalMinutes < 10)
-            {
-                lat = devLat; lon = devLon;
-                return lat != 0 || lon != 0;
-            }
+            if (deviceLocation != null && (DateTime.UtcNow - deviceLocationAt).TotalMinutes < 10)
+                return deviceLocation;
             try
             {
-                Windows.Devices.Geolocation.GeolocationAccessStatus st = Windows.Devices.Geolocation.Geolocator.RequestAccessAsync().AsTask().GetAwaiter().GetResult();
-                if (st == Windows.Devices.Geolocation.GeolocationAccessStatus.Denied) return false;
-                Windows.Devices.Geolocation.Geolocator g = new Windows.Devices.Geolocation.Geolocator();
-                try { g.DesiredAccuracy = Windows.Devices.Geolocation.PositionAccuracy.High; } catch { }
-                using (System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(9000))
+                using (var timeout = new CancellationTokenSource(9000))
                 {
-                    Windows.Devices.Geolocation.Geoposition pos = g.GetGeopositionAsync().AsTask(cts.Token).GetAwaiter().GetResult();
-                    if (pos == null || pos.Coordinate == null || pos.Coordinate.Point == null) return false;
-                    double a = pos.Coordinate.Point.Position.Latitude;
-                    double b = pos.Coordinate.Point.Position.Longitude;
-                    if (a < -90 || a > 90 || b < -180 || b > 180 || (a == 0 && b == 0)) return false;
-                    devLat = a; devLon = b; devAt = DateTime.UtcNow;
-                    lat = a; lon = b;
-                    Dbg.Log("TEMP-wx gps " + a.ToString("0.####", CultureInfo.InvariantCulture) + "," + b.ToString("0.####", CultureInfo.InvariantCulture));
-                    return true;
+                    // Request permission only from the foreground; existing grants also work in tray mode.
+                    if (Form.ActiveForm == this)
+                    {
+                        var access = await Windows.Devices.Geolocation.Geolocator.RequestAccessAsync().AsTask(timeout.Token);
+                        if (access == Windows.Devices.Geolocation.GeolocationAccessStatus.Denied) return null;
+                    }
+                    var locator = new Windows.Devices.Geolocation.Geolocator();
+                    try { locator.DesiredAccuracy = Windows.Devices.Geolocation.PositionAccuracy.High; } catch { }
+                    var position = await locator.GetGeopositionAsync().AsTask(timeout.Token);
+                    if (position == null || position.Coordinate == null || position.Coordinate.Point == null) return null;
+                    double latitude = position.Coordinate.Point.Position.Latitude;
+                    double longitude = position.Coordinate.Point.Position.Longitude;
+                    if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 || (latitude == 0 && longitude == 0)) return null;
+                    deviceLocation = Tuple.Create(latitude, longitude);
+                    deviceLocationAt = DateTime.UtcNow;
+                    Dbg.Log("TEMP-wx gps " + latitude.ToString("0.####", CultureInfo.InvariantCulture) + "," + longitude.ToString("0.####", CultureInfo.InvariantCulture));
+                    return deviceLocation;
                 }
             }
             catch (Exception ex)
             {
                 Dbg.Log("TEMP-wx gpsEX " + ex.GetType().Name + " " + ex.Message);
-                return false;
+                return null;
             }
         }
 #else
-        static bool TryGetDeviceLocation(out double lat, out double lon)
+        Task<Tuple<double, double>> GetDeviceLocationAsync()
         {
-            lat = 0; lon = 0;
-            return false;   // build tanpa referensi WinRT (tanpa SDK) — GPS tidak tersedia
+            return Task.FromResult<Tuple<double, double>>(null);   // build tanpa referensi WinRT
         }
 #endif
 
@@ -3836,17 +3835,17 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 Dbg.Log("TEMP-wx ip=" + (haveIp ? ipLat.ToString("0.##", CultureInfo.InvariantCulture) + "," + ipLon.ToString("0.##", CultureInfo.InvariantCulture) : "(tidak ada)"));
                 if (!haveLoc)
                 {
-                    double dLat, dLon;
-                    if (TryGetDeviceLocation(out dLat, out dLon))
+                    var device = await GetDeviceLocationAsync();
+                    if (device != null)
                     {
-                        double dist = haveIp ? HaversineKm(dLat, dLon, ipLat, ipLon) : 0;
+                        double dist = haveIp ? HaversineKm(device.Item1, device.Item2, ipLat, ipLon) : 0;
                         if (haveIp && dist > 300)
                         {
                             Dbg.Log("TEMP-wx gps ditolak (" + dist.ToString("0") + " km dari IP) \u2014 pakai IP");
                         }
                         else
                         {
-                            lat = dLat; lon = dLon; haveLoc = true; locSrc = "gps"; locName = null;
+                            lat = device.Item1; lon = device.Item2; haveLoc = true; locSrc = "gps"; locName = null;
                         }
                     }
                 }

@@ -9,15 +9,30 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'tru
     throw 'This install/upgrade test requires a disposable GitHub-hosted Windows runner.'
 }
 
-function Install-Into([string]$Installer, [string]$Folder) {
+function Install-Into([string]$Installer, [string]$Folder, [string]$Tasks) {
     $log = "$Folder-install.log"
-    $setup = Start-Process -FilePath $Installer -ArgumentList @(
+    $arguments = @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english',
-        '/TASKS=""', "/DIR=`"$Folder`"", "/LOG=`"$log`""
-    ) -Wait -PassThru
+        "/DIR=`"$Folder`"", "/LOG=`"$log`""
+    )
+    if ($Tasks) { $arguments += "/TASKS=$Tasks" }
+    $setup = Start-Process -FilePath $Installer -ArgumentList $arguments -Wait -PassThru
     if ($setup.ExitCode -ne 0) {
         Get-Content -Tail 35 -LiteralPath $log
         throw "Setup failed: $($setup.ExitCode)"
+    }
+}
+
+function Uninstall-From([string]$Folder) {
+    $log = "$Folder-uninstall.log"
+    $uninstaller = Start-Process -FilePath (Join-Path $Folder 'unins000.exe') -ArgumentList @(
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`""
+    ) -PassThru -Wait
+    if ($uninstaller.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $Folder 'ResourceMonitoring.exe'))) {
+        throw "Uninstall failed in $Folder"
+    }
+    if (Select-String -LiteralPath $log -Pattern 'schtasks|ResourceMonitoring-TempSvc') {
+        throw 'Uninstaller attempted to change a scheduled collector task'
     }
 }
 
@@ -41,14 +56,11 @@ function Assert-Installed([string]$Folder) {
 $fresh = Join-Path $env:RUNNER_TEMP 'resmon-clean-install'
 Install-Into $NewSetup $fresh
 Assert-Installed $fresh
-$uninstaller = Start-Process -FilePath (Join-Path $fresh 'unins000.exe') -ArgumentList @(
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-) -PassThru -Wait
-if ($uninstaller.ExitCode -ne 0) { throw 'Clean install uninstall failed' }
+Uninstall-From $fresh
 Write-Host 'PASS clean install'
 
 $upgrade = Join-Path $env:RUNNER_TEMP 'resmon-upgrade'
-Install-Into $LegacySetup $upgrade
+Install-Into $LegacySetup $upgrade 'desktopicon,autostart'
 $appExe = Join-Path $upgrade 'ResourceMonitoring.exe'
 $oldHash = (Get-FileHash -LiteralPath $appExe).Hash
 New-Item -ItemType Directory -Path "$upgrade\history" | Out-Null
@@ -63,6 +75,12 @@ foreach ($name in $preferences.Keys) { Set-Content -NoNewline -LiteralPath (Join
 Install-Into $NewSetup $upgrade
 Assert-Installed $upgrade
 if ($oldHash -eq (Get-FileHash -LiteralPath $appExe).Hash) { throw 'Upgrade did not replace the executable' }
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Resource Monitoring.lnk'
+if ((Get-ItemPropertyValue -LiteralPath $runKey -Name ResourceMonitoring) -ne "`"$appExe`"" -or
+    !(Test-Path -LiteralPath $shortcut)) {
+    throw 'Upgrade did not preserve the startup and shortcut choices'
+}
 foreach ($name in $preferences.Keys) {
     if ((Get-Content -Raw -LiteralPath (Join-Path $upgrade $name)) -ne $preferences[$name]) {
         throw "Upgrade altered $name"
@@ -124,16 +142,31 @@ try {
         (Get-ScheduledTask -TaskName $taskName).State -ne 'Running'
     } 'Collector remained active after dashboard exit'
     Write-Host 'PASS collector followed dashboard lifecycle'
+
+    Set-ScheduledTask -TaskName $taskName -Action $wrongAction | Out-Null
+    Uninstall-From $upgrade
+    $remaining = Get-ScheduledTask -TaskName $taskName
+    if ($remaining.Actions.Execute -ne $wrongPath -or $remaining.Actions.Arguments -ne '--tempsvc') {
+        throw "Uninstall changed another installation's collector"
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $upgrade 'history\history-2026-01.csv'))) {
+        throw 'Uninstall removed the legacy history'
+    }
+    if ((Get-ItemPropertyValue -LiteralPath $runKey -Name ResourceMonitoring -ErrorAction SilentlyContinue) -or
+        (Test-Path -LiteralPath $shortcut)) {
+        throw 'Uninstall left an autostart entry or desktop shortcut'
+    }
+    Write-Host 'PASS uninstall after v1.4.0 upgrade preserved history and the other installation task'
 }
 catch {
     foreach ($log in "$upgrade\dbg.log",$alerts) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
     }
     if (Test-Path -LiteralPath $cache) { Get-Content -LiteralPath $cache -Raw | Write-Host }
-    Get-ScheduledTaskInfo -TaskName $taskName | Select-Object LastRunTime,LastTaskResult | Out-Host
+    Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue | Select-Object LastRunTime,LastTaskResult | Out-Host
     throw
 }
 finally {
     if ($app -and !$app.HasExited) { Start-Process -FilePath $appExe -ArgumentList '--shutdown' -Wait }
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 }
