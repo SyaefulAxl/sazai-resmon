@@ -25,14 +25,26 @@ function Install-Into([string]$Installer, [string]$Folder, [string]$Tasks) {
 
 function Uninstall-From([string]$Folder) {
     $log = "$Folder-uninstall.log"
-    $uninstaller = Start-Process -FilePath (Join-Path $Folder 'unins000.exe') -ArgumentList @(
-        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`""
-    ) -PassThru -Wait
-    if ($uninstaller.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $Folder 'ResourceMonitoring.exe'))) {
-        throw "Uninstall failed in $Folder"
+    $registration = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+        Where-Object { $_.DisplayName -eq 'Resource Monitoring' -and $_.InstallLocation.TrimEnd('\') -eq $Folder })
+    if ($registration.Count -ne 1) { throw "Expected one uninstaller registered for $Folder" }
+    $path = $registration[0].UninstallString.Trim('"')
+    try {
+        $uninstaller = Start-Process -FilePath $path -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`""
+        ) -PassThru -Wait
+        if ($uninstaller.ExitCode -ne 0) { throw "Uninstaller $path returned $($uninstaller.ExitCode)" }
+        Wait-Check 12 {
+            !(Test-Path -LiteralPath (Join-Path $Folder 'ResourceMonitoring.exe'))
+        } "Uninstall left the executable in $Folder"
+        if (Select-String -LiteralPath $log -Pattern 'schtasks|ResourceMonitoring-TempSvc') {
+            throw 'Uninstaller attempted to change a scheduled collector task'
+        }
     }
-    if (Select-String -LiteralPath $log -Pattern 'schtasks|ResourceMonitoring-TempSvc') {
-        throw 'Uninstaller attempted to change a scheduled collector task'
+    catch {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 50 }
+        Get-ChildItem -LiteralPath $Folder -ErrorAction SilentlyContinue | Select-Object Name,Length | Out-Host
+        throw
     }
 }
 
