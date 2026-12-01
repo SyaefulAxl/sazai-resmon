@@ -1,0 +1,6 @@
+{
+  "identifier": "dashboard",
+  "description": "Local dashboard can drag the compact window.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

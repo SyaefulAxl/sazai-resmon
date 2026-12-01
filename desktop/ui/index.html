@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SAZAI Resource Monitor v2.0</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="dashboard.js"></script>
+</head>
+<body>
+  <main id="full" class="dashboard">
+    <header class="command">
+      <div class="brand">
+        <h1>SAZ <span>▮</span> RESOURCE MONITOR</h1>
+        <p data-t="subtitle"></p>
+      </div>
+      <nav>
+        <button data-mode="bar" data-t="bar"></button>
+        <button data-mode="tray" data-t="tray"></button>
+        <button data-mode="panel" data-t="panel"></button>
+        <button data-open-settings data-t="settings"></button>
+      </nav>
+      <time data-value="clock"></time>
+    </header>
+
+    <div class="card-row upper">
+      <section class="card amber">
+        <h2 data-t="battery"></h2>
+        <div class="card-body">
+          <div class="split hero">
+            <div><p data-value="battery-status"></p><small data-t="power"></small><strong data-value="watts">—</strong></div>
+            <div class="align-right"><small data-t="remaining"></small><strong class="hero-value" data-value="battery-percent">—</strong></div>
+          </div>
+          <progress data-meter="battery" data-label="battery" max="100"></progress>
+          <p><span data-t="rate"></span>: <span data-value="battery-rate">—</span></p>
+          <p><span data-t="voltage"></span>: <span data-value="voltage">—</span></p>
+          <p><span data-t="energy"></span>: <span data-value="energy">—</span></p>
+          <p><span data-t="health"></span>: <span data-value="health">—</span></p>
+          <p class="cyan-text estimate" data-value="estimate">—</p>
+        </div>
+      </section>
+      <section class="card cyan">
+        <h2 data-t="weather"></h2>
+        <div class="card-body">
+          <div class="split hero">
+            <div><h3 data-value="location">—</h3><p data-value="condition">—</p></div>
+            <strong class="hero-value" data-value="weather-degrees">—</strong>
+          </div>
+          <p><span data-t="feels"></span>: <span data-value="feels">—</span></p>
+          <p><span data-t="humidity"></span>: <span data-value="humidity">—</span></p>
+          <p><span data-t="wind"></span>: <span data-value="wind">—</span></p>
+          <p><span data-t="today"></span>: <span data-value="low-high">—</span></p>
+          <div class="split card-actions"><small data-value="weather-time"></small><button data-reload data-t="reload"></button></div>
+        </div>
+      </section>
+      <section class="card coral">
+        <h2 data-t="temperature"></h2>
+        <div class="card-body">
+          <div class="split"><strong class="cpu-heat" data-value="temp">—</strong><small class="align-right" data-value="sensor-name"></small></div>
+          <p data-value="thermal-stat"></p>
+          <ul class="readings" data-list="sensors" tabindex="0" data-label="temperature"></ul>
+          <p class="thermal-aux" data-value="thermal-aux"></p>
+        </div>
+      </section>
+    </div>
+
+    <div class="card-row middle">
+      <section class="card green internet">
+        <h2 data-t="internet"></h2>
+        <div class="card-body">
+          <p data-value="adapter">—</p>
+          <div class="network-grid">
+            <div class="rates">
+              <small data-t="upload"></small><strong class="up" data-value="tx">↑ —</strong>
+              <small data-t="download"></small><strong class="down" data-value="rx">↓ —</strong>
+              <p><span data-t="ip"></span>: <span data-value="ip">—</span></p>
+              <p>ISP: <span data-value="isp">—</span></p>
+            </div>
+            <div class="network-history">
+              <p><span data-t="session"></span>: <span data-value="session">—</span></p>
+              <p><span data-t="peak"></span>: <span data-value="peak">—</span></p>
+              <p><span data-t="adapter-total"></span>: <span data-value="adapter-total">—</span></p>
+              <canvas id="network-chart" role="img" data-label="network-chart"></canvas>
+              <small data-t="network-chart"></small>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="card violet">
+        <h2 data-t="system"></h2>
+        <div class="card-body">
+          <h3>CPU <span data-value="cpu">—</span></h3>
+          <progress data-meter="cpu" aria-label="CPU" max="100"></progress>
+          <h3>RAM <span data-value="ram">—</span></h3>
+          <progress data-meter="ram" aria-label="RAM" max="100"></progress>
+          <p data-value="uptime">—</p>
+          <p data-value="root">—</p>
+          <p data-value="machine">—</p>
+          <small data-value="os">—</small>
+        </div>
+      </section>
+      <section class="card violet">
+        <h2>◈ GPU · NPU · CPU</h2>
+        <div class="card-body hardware">
+          <ul class="readings" data-list="hardware" tabindex="0" aria-label="GPU · NPU · CPU"></ul>
+          <p><strong data-value="processor">—</strong></p>
+          <small data-value="cpu-layout"></small>
+        </div>
+      </section>
+    </div>
+
+    <section class="card cyan storage">
+      <h2 data-t="storage"></h2>
+      <div class="card-body">
+        <p data-value="disk-rate">—</p>
+        <div class="volumes" data-list="volumes"></div>
+      </div>
+    </section>
+    <footer class="split">
+      <button class="quiet" data-history data-t="history"></button>
+      <span>SAZAI Resource Monitor v2.0 · Stitch Tactical Edition</span>
+    </footer>
+  </main>
+
+  <section id="compact" class="bar" data-tauri-drag-region hidden>
+    <div class="bar-readings">
+      <div><strong class="up" data-value="tx">↑ —</strong><strong class="down" data-value="rx">↓ —</strong></div>
+      <div><strong>CPU <span data-value="cpu">—</span></strong><strong>RAM <span data-value="ram-pct">—</span></strong></div>
+      <div><strong class="cpu-heat" data-value="temp">—</strong><strong>⚡ <span data-value="battery-percent">—</span> · <span data-value="watts">—</span></strong></div>
+    </div>
+    <button data-mode="full" data-t="dashboard"></button>
+    <button data-hide data-t="hide"></button>
+  </section>
+
+  <main id="summary" class="summary" hidden>
+    <header class="split"><h1>SAZ ▮ RESOURCE MONITOR</h1><time data-value="clock"></time></header>
+    <section class="card green">
+      <h2 data-t="internet"></h2>
+      <div class="card-body split"><strong class="up" data-value="tx">↑ —</strong><strong class="down" data-value="rx">↓ —</strong></div>
+    </section>
+    <section class="card violet">
+      <h2 data-t="system"></h2>
+      <div class="card-body">
+        <p class="split"><strong>CPU <span data-value="cpu">—</span></strong><strong>RAM <span data-value="ram-pct">—</span></strong></p>
+        <p>⚡ <span data-value="battery-percent">—</span> · <span data-value="watts">—</span></p>
+        <p>☂ <span data-value="location">—</span> · <span data-value="weather-degrees">—</span></p>
+      </div>
+    </section>
+    <section class="card coral">
+      <h2 data-t="temperature"></h2>
+      <div class="card-body">
+        <p class="split"><strong class="cpu-heat" data-value="temp">—</strong><small data-value="sensor-name"></small></p>
+        <canvas id="temperature-chart" role="img" data-label="temperature-chart"></canvas>
+        <small data-t="temperature-chart"></small>
+      </div>
+    </section>
+    <section class="card cyan">
+      <h2 data-t="processes"></h2>
+      <div class="card-body split">
+        <div><strong>CPU</strong><ul class="readings" data-list="top-cpu"></ul></div>
+        <div><strong>RAM</strong><ul class="readings" data-list="top-ram"></ul></div>
+      </div>
+    </section>
+    <footer class="summary-buttons">
+      <button data-mode="full" data-t="dashboard"></button>
+      <button data-mode="bar" data-t="bar"></button>
+      <button data-history data-t="history"></button>
+      <button data-open-settings data-t="settings"></button>
+      <button data-hide data-t="hide"></button>
+    </footer>
+  </main>
+
+  <dialog id="settings">
+    <header class="split"><h2 data-t="settings"></h2><button data-close-settings data-t="close"></button></header>
+    <div class="preferences">
+      <label><span data-t="language"></span>
+        <select id="language"><option value="id">Bahasa Indonesia</option><option value="en">English</option></select>
+      </label>
+      <label><span data-t="theme"></span>
+        <select id="theme"><option value="tactical">Tactical Dark</option><option value="terminal">Terminal</option></select>
+      </label>
+      <label><input type="checkbox" id="pin-bar"><span data-t="pin-bar"></span></label>
+      <label><input type="checkbox" id="autostart"><span data-t="autostart"></span></label>
+      <hr>
+      <label><input type="checkbox" id="network-location"><span data-t="network-location"></span></label>
+      <small data-t="network-privacy"></small>
+      <form id="search-city">
+        <label for="city-query" data-t="city"></label>
+        <div class="split">
+          <input id="city-query" type="search" minlength="2" maxlength="80" required>
+          <button type="submit" data-t="find"></button>
+        </div>
+      </form>
+      <div id="city-results" aria-live="polite"></div>
+      <p data-value="selected-city"></p>
+      <button id="reset-city" data-t="reset-city"></button>
+      <p id="settings-error" role="status" hidden></p>
+    </div>
+  </dialog>
+  <aside id="message" role="status" hidden></aside>
+</body>
+</html>

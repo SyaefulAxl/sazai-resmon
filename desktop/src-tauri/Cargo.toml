@@ -1,0 +1,37 @@
+[package]
+name = "sazai-resmon"
+version = "2.0.0"
+edition = "2024"
+description = "SAZAI Resource Monitor — live desktop dashboard"
+
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:open",
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-autostart",
+    "dep:tauri-plugin-notification",
+    "dep:tauri-plugin-single-instance",
+    "dep:ureq",
+]
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = { version = "0.39.6", default-features = false, features = ["component", "disk", "network", "system"] }
+open = { version = "5.4", optional = true }
+tauri = { version = "2.11.5", features = ["tray-icon", "image-png"], optional = true }
+tauri-plugin-autostart = { version = "2.5", optional = true }
+tauri-plugin-notification = { version = "2.3", optional = true }
+tauri-plugin-single-instance = { version = "2.4", optional = true }
+ureq = { version = "3", features = ["json"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
+plist = "1"
+
+[build-dependencies]
+tauri-build = { version = "2.6", optional = true }

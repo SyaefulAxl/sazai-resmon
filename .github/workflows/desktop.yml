@@ -1,0 +1,139 @@
+name: Build ResMon for macOS and Linux
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: desktop
+
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install build tools
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm ci --no-audit
+      - name: Test collector and build universal app
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features
+          npm run build -- --target universal-apple-darwin --bundles app --ci -- --locked
+      - name: Verify app and create disk image
+        run: |
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/SAZAI Resource Monitor.app"
+          codesign --verify --deep --strict "$app"
+          binary="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo -verify_arch arm64 x86_64 "$binary"
+          "$binary" --sample | node scripts/check-sample.mjs
+          mkdir -p dist "$RUNNER_TEMP/resmon-dmg"
+          ditto "$app" "$RUNNER_TEMP/resmon-dmg/SAZAI Resource Monitor.app"
+          ln -s /Applications "$RUNNER_TEMP/resmon-dmg/Applications"
+          hdiutil create -quiet -volname "SAZAI Resource Monitor" -srcfolder "$RUNNER_TEMP/resmon-dmg" \
+            -format UDZO "dist/SAZAI-ResMon-macOS-universal.dmg"
+          hdiutil verify "dist/SAZAI-ResMon-macOS-universal.dmg"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: resmon-macos
+          path: desktop/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            deb_arch: amd64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+            deb_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev libfuse2 xvfb xauth dbus-x11
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm ci --no-audit
+      - name: Test collector and build packages
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features
+          npm run build -- --bundles deb,appimage --ci -- --locked
+      - name: Verify package and desktop startup
+        env:
+          RESMON_ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          shopt -s nullglob
+          debs=(src-tauri/target/release/bundle/deb/*.deb)
+          images=(src-tauri/target/release/bundle/appimage/*.AppImage)
+          test "${#debs[@]}" -eq 1
+          test "${#images[@]}" -eq 1
+          test "$(dpkg-deb -f "${debs[0]}" Architecture)" = "$DEB_ARCH"
+          mkdir -p dist "$RUNNER_TEMP/resmon-installed"
+          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/resmon-installed"
+          export RESMON_BIN="$RUNNER_TEMP/resmon-installed/usr/bin/sazai-resmon"
+          "$RESMON_BIN" --sample | node scripts/check-sample.mjs
+          export XDG_DATA_HOME="$RUNNER_TEMP/resmon-smoke"
+          xvfb-run -a dbus-run-session -- bash -e -c '
+            "$RESMON_BIN" &
+            app=$!
+            trap "kill $app 2>/dev/null || true" EXIT
+            for attempt in {1..12}; do
+              kill -0 "$app"
+              if compgen -G "$XDG_DATA_HOME/com.sazai.resmon/history/history-*.csv" >/dev/null; then
+                exit 0
+              fi
+              sleep 1
+            done
+            exit 1
+          '
+          cp "${debs[0]}" "dist/SAZAI-ResMon-Linux-$RESMON_ARCH.deb"
+          cp "${images[0]}" "dist/SAZAI-ResMon-Linux-$RESMON_ARCH.AppImage"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: resmon-linux-${{ matrix.arch }}
+          path: desktop/dist/*
+          if-no-files-found: error
+          retention-days: 7

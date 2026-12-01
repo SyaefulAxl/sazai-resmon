@@ -1,6 +1,35 @@
 # Resource Monitoring (dulu: sazai-speedmonitoring)
 
-Dashboard pemantau laptop **native Windows 11** (C# WinForms, .NET Framework bawaan Windows — tanpa SDK/instalasi apa pun). Dua bahasa: **Bahasa Indonesia** (default) dan **English** (klik kanan ikon tray → Switch to English). Identitas lama `LaptopDashboard`/`sazai-speedmonitoring` diganti menjadi `ResourceMonitoring`/`resourcemonitoring` (repo baru, riwayat fresh).
+Dashboard pemantau desktop **SAZAI Resource Monitor**. Windows memakai WinForms; macOS dan Linux memakai tampilan Tactical Dark v2.0 dengan kolektor masing-masing OS. Bahasa Indonesia (default) dan English tersedia. Riwayat Windows di bawah mencakup nama lama `LaptopDashboard`/`sazai-speedmonitoring`.
+
+## macOS dan Linux
+
+Paket pratinjau desktop di [GitHub Releases](https://github.com/SyaefulAxl/sazai-resmon/releases):
+
+- **macOS 12.3+ · Apple Silicon dan Intel**: buka `SAZAI-ResMon-macOS-universal.dmg` dan tarik aplikasi ke **Applications**. Build pratinjau ditandatangani ad hoc dan belum dinotariskan Apple. macOS mungkin meminta persetujuan untuk aplikasi ini di **System Settings → Privacy & Security** setelah percobaan pertama membuka.
+- **Linux x86_64 atau arm64**: `.deb` untuk Ubuntu 22.04+/Debian 12+, atau `.AppImage` untuk distro kompatibel yang mendukung AppImage. Contoh: `sudo apt install ./SAZAI-ResMon-Linux-x86_64.deb`. Untuk AppImage, beri izin eksekusi (`chmod +x SAZAI-ResMon-Linux-x86_64.AppImage`) dan jalankan file tersebut.
+
+Dashboard berisi baterai, cuaca, suhu, trafik jaringan real-time (↑ unggah di atas ↓ unduh), sistem, GPU/NPU/CPU, dan penyimpanan. **Bar** selalu tersedia; **Tray** menampilkan ringkasan, proses teratas dan grafik suhu CPU 60 menit. **Bar menu** macOS menaruh angka live di status bar. Pada Linux, ikon Panel memerlukan desktop yang mendukung StatusNotifier/AppIndicator; gunakan Bar untuk menampilkan angka terus-menerus. **Pengaturan** menyimpan bahasa, tema Tactical Dark/Terminal, autostart, dan kota cuaca. Lokasi perkiraan, IP publik dan ISP melalui `ipwho.is` bersifat opsional; cuaca menggunakan Open-Meteo.
+
+Suhu dibaca tanpa `sudo`: macOS melalui AppleSMC (Intel) atau IOKit/HID (Apple Silicon); Linux dari `hwmon` dan thermal zones. Saat firmware/VM/driver tidak membuka sensor, nilainya `—`. macOS juga menunjukkan status termal OS. Ringkasan dan peringatan panas memakai CPU Package atau sensor CPU terpanas yang tersedia; suhu SSD/GPU dan headroom ke batas termal tidak digunakan untuk peringatan CPU. Watt, RPM, NPU dan metrik baterai terperinci bergantung pada perangkat. Trafik jaringan merupakan laju byte adaptor, termasuk trafik LAN.
+
+Riwayat bulanan dan log peringatan dibuka lewat **Riwayat (CSV)**. Data disimpan di `~/Library/Application Support/com.sazai.resmon` (macOS) atau `${XDG_DATA_HOME:-~/.local/share}/com.sazai.resmon` (Linux). Penjaga zona waktu dan pengendali proses OneDrive adalah fitur dari instalasi Windows.
+
+### Build (macOS/Linux)
+
+Build memerlukan Rust stabil dan Node.js. Pada macOS, instal Xcode Command Line Tools. Pada Debian/Ubuntu, instal paket build `build-essential libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev` (dan `libfuse2` untuk AppImage pada Ubuntu 22.04). Dari `desktop/`:
+
+```sh
+npm ci
+npm run dev
+# Linux: npm run build -- --bundles deb,appimage -- --locked
+# Mac: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+# Mac: APPLE_SIGNING_IDENTITY=- npm run build -- --target universal-apple-darwin --bundles app -- --locked
+```
+
+`sazai-resmon --sample` mencetak satu sampel JSON dari kolektor lokal. Workflow [Build ResMon for macOS and Linux](.github/workflows/desktop.yml) menjalankan build dan pemeriksaan paket pada runner masing-masing.
+
+## Windows
 
 ## Fitur
 
