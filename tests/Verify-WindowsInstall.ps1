@@ -94,8 +94,10 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($app.HasExited) { throw "Dashboard ended before reading the live cache: $($app.ExitCode)" }
-        [ordered]@{epoch=[DateTime]::UtcNow.Ticks; pembaruan='2026-12-01 09:00:00'; avg=57.6; sensor=$sensor} |
-            ConvertTo-Json -Depth 6 -Compress | Set-Content -LiteralPath $cache -Encoding UTF8
+        $json = [ordered]@{epoch=[DateTime]::UtcNow.Ticks; pembaruan=(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); avg=57.6; sensor=$sensor} |
+            ConvertTo-Json -Depth 6 -Compress
+        [IO.File]::WriteAllText("$cache.fixture", $json)
+        [IO.File]::Move("$cache.fixture", $cache, $true)
         Start-Sleep -Seconds 3
         $foundThermalAlert = (Test-Path -LiteralPath $alerts) -and
             [bool](Select-String -LiteralPath $alerts -Pattern '\[SUHU\].*CPU Package: 95')
@@ -127,6 +129,7 @@ catch {
     foreach ($log in "$upgrade\dbg.log",$alerts) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
     }
+    if (Test-Path -LiteralPath $cache) { Get-Content -LiteralPath $cache -Raw | Write-Host }
     Get-ScheduledTaskInfo -TaskName $taskName | Select-Object LastRunTime,LastTaskResult | Out-Host
     throw
 }

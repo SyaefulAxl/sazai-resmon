@@ -2252,6 +2252,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         {
             if (startupDone) return;
             startupDone = true;
+            UpdateTemps(true);
             LoadWxCache();
             UpdateBattery();
             UpdateSystem();
@@ -2644,6 +2645,9 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         void OnUiTick(object sender, EventArgs e)
         {
             tick++;
+            double now = monitorClock.Elapsed.TotalSeconds;
+            if (tick % 2 == 0) UpdateTemps();
+            RecordTemperatureTrend(now);
             lblClock.Text = DateTime.Now.ToString("ddd, dd MMM yyyy · HH:mm:ss", new CultureInfo("id-ID"));
             UpdateBattery();
             UpdateSystem();
@@ -2683,10 +2687,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 try { trayIcon.Text = tt; } catch { }
             }
 
-            double now = monitorClock.Elapsed.TotalSeconds;
-            if (tick % 2 == 0) UpdateTemps();
             if (tick % 3 == 0) UpdateTopProcs();
-            RecordTemperatureTrend(now);
             if (tick % 60 == 0) WriteHistoryLine();
             UpdateAlertDisplay(now);
 
@@ -2754,6 +2755,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             var cpu = sample == null ? null : sample.Cpu;
             bool fresh = sample != null && tempEpoch != sample.Epoch;
             tempEpoch = sample == null ? 0 : sample.Epoch;
+            Dbg.Log("SENSOR dashboard " + (sample == null ? "unavailable" : cpu == null ? "no CPU sensor" : cpu.Label + " " + Cz(cpu.Value)));
             if (fresh && cpu != null)
             {
                 tempPeaks.Enqueue(new KeyValuePair<double, double>(now, cpu.Value));
