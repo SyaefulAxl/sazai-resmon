@@ -50,13 +50,16 @@ jobs:
             '
           }
           app_trees() {
-            tree="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha)"
-            gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree" --jq \
-              '[.tree[] | select(.path == "assets" or .path == "desktop") | .sha] | sort | join(" ")'
+            local tree
+            tree="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha)" || return
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree" | jq -er \
+              '[.tree[] | select(.path == "assets" or .path == "desktop") | .sha] | select(length == 2) | sort | join(" ")'
           }
           commit="$(get_commit "$BUILD_RUN")"
           linux_commit="$(get_commit "$LINUX_RUN")"
-          [[ "$(app_trees "$commit")" = "$(app_trees "$linux_commit")" ]]
+          mac_sources="$(app_trees "$commit")"
+          linux_sources="$(app_trees "$linux_commit")"
+          [[ "$mac_sources" = "$linux_sources" ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/jobs" | jq -e \
             '[.jobs[] | select(.name == "macos" and .conclusion == "success")] | length == 1'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN/jobs" | jq -e \
