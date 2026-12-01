@@ -1,0 +1,90 @@
+name: Publish ResMon desktop preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Build run ID for macOS (and Linux if linux_run is omitted)
+        type: string
+        required: true
+      linux_run:
+        description: Optional run ID with both Linux jobs successful, for the same app source
+        type: string
+      tag:
+        description: Preview tag (vX.Y.Z-preview.N)
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      LINUX_RUN: ${{ inputs.linux_run }}
+      TAG: ${{ inputs.tag }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Publish the verified packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          LINUX_RUN="${LINUX_RUN:-$BUILD_RUN}"
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$LINUX_RUN" =~ ^[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
+          get_commit() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -er --arg branch "$DEFAULT_BRANCH" '
+              select(.status == "completed" and
+                     .path == ".github/workflows/desktop.yml" and
+                     .head_branch == $branch and
+                     .event == "workflow_dispatch" and
+                     .head_repository.full_name == .repository.full_name)
+              | .head_sha | select(test("^[0-9a-f]{40}$"))
+            '
+          }
+          app_trees() {
+            tree="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha)"
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree" --jq \
+              '[.tree[] | select(.path == "assets" or .path == "desktop") | .sha] | sort | join(" ")'
+          }
+          commit="$(get_commit "$BUILD_RUN")"
+          linux_commit="$(get_commit "$LINUX_RUN")"
+          [[ "$(app_trees "$commit")" = "$(app_trees "$linux_commit")" ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/jobs" | jq -e \
+            '[.jobs[] | select(.name == "macos" and .conclusion == "success")] | length == 1'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN/jobs" | jq -e \
+            '[.jobs[] | select(.name | startswith("linux (")) | select(.conclusion == "success")] | length == 2'
+          if gh api --silent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>/dev/null; then
+            echo "Tag already exists: $TAG" >&2
+            exit 1
+          fi
+
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --name resmon-macos --dir "$RUNNER_TEMP/packages/macos"
+          gh run download "$LINUX_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'resmon-linux-*' --dir "$RUNNER_TEMP/packages"
+          cd "$RUNNER_TEMP/packages"
+          files=(
+            macos/SAZAI-ResMon-macOS-universal.dmg
+            resmon-linux-x86_64/SAZAI-ResMon-Linux-x86_64.deb
+            resmon-linux-x86_64/SAZAI-ResMon-Linux-x86_64.AppImage
+            resmon-linux-arm64/SAZAI-ResMon-Linux-arm64.deb
+            resmon-linux-arm64/SAZAI-ResMon-Linux-arm64.AppImage
+          )
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$commit" \
+            --prerelease --latest=false --title "SAZAI Resource Monitor — macOS & Linux ($TAG)" \
+            --notes-file - "${files[@]}" <<'NOTES'
+          Pratinjau SAZAI ResMon dengan dashboard Tactical Dark seperti Windows, trafik real-time, suhu CPU, mode bar/tray, ID/EN, dan riwayat CSV.
+
+          - **macOS 12.3+ (Apple Silicon dan Intel):** buka DMG universal dan tarik aplikasi ke Applications. Build ditandatangani ad hoc dan belum dinotariskan Apple. Jika diminta, izinkan aplikasi ini di **System Settings → Privacy & Security → Open Anyway**.
+          - **Linux x86_64 atau ARM64:** pilih `.deb` (Ubuntu 22.04+/Debian 12+) atau `.AppImage` sesuai arsitektur. Beri izin eksekusi sebelum menjalankan AppImage.
+
+          Sensor suhu/RPM bergantung pada hardware dan driver. Nilai yang tidak bisa dibaca tampil sebagai `—`; macOS juga menampilkan status termal dari OS. Paket dibangun dan diperiksa di GitHub Actions. Suhu dan tray masih perlu konfirmasi pada perangkat fisik.
+          NOTES
