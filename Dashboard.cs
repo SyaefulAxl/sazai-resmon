@@ -1,5 +1,5 @@
 // =====================================================================
-//  Resource Monitoring v1.1 — native Windows 11 (C# WinForms, .NET Framework)
+//  SAZAI Resource Monitor — native Windows 11 (C# WinForms, .NET Framework)
 //  Fitur: pemakaian internet real-time (unduh/unggah/total/grafik),
 //         status baterai (watt mA x V, estimasi, kesehatan via powercfg),
 //         cuaca (Open-Meteo + geolokasi IP), info sistem (CPU/RAM/uptime).
@@ -16,62 +16,86 @@ using System.Management;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Xml;
 using Microsoft.Win32;
+
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyInformationalVersion(ResourceMonitoring.Program.Version)]
+[assembly: AssemblyTitle("SAZAI Resource Monitor")]
 
 namespace ResourceMonitoring
 {
     static class Program
     {
+        public const string Version = "2.0.0";
+        public const string SingleInstance = @"Local\ResourceMonitoring.Single";
+        static readonly string InstallKey = InstallId(Application.ExecutablePath);
+        public static readonly string PresenceName = @"Local\ResourceMonitoring.Dashboard." + InstallKey;
+        static readonly string ExitName = @"Local\ResourceMonitoring.Exit." + InstallKey;
+
+        static string InstallId(string exe)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.Unicode.GetBytes(Path.GetFullPath(exe).ToUpperInvariant())))
+                    .Replace("-", "").Substring(0, 24);
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
             // mode kolektor suhu: `ResourceMonitoring.exe --tempsvc` diluncurkan sendiri oleh kartu SUHU
-            // (sekali UAC). Tanpa UI dan tanpa mutex — boleh berjalan bersama instans dashboard normal.
+            // (sekali UAC). Mutex kolektor terpisah dari dashboard.
             if (args != null && args.Length > 0 && Array.Exists(args, a => StringComparer.OrdinalIgnoreCase.Equals(a, "--tempsvc")))
             {
                 SessionTempCollectorSvc.Run();
                 return;
             }
+            if (args.Any(a => string.Equals(a, "--shutdown", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { using (EventWaitHandle exit = EventWaitHandle.OpenExisting(ExitName)) exit.Set(); }
+                catch (WaitHandleCannotBeOpenedException) { }
+                return;
+            }
             // satu instans saja: peluncuran kedua cukup meminta instans pertama menampilkan dashboard
             // (tanpa ini dua widget taskbar saling dorong dan ikon tray ganda)
             bool created;
-            System.Threading.Mutex single = new System.Threading.Mutex(true, @"Local\ResourceMonitoring.Single", out created);
-            System.Threading.EventWaitHandle showEv = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, @"Local\ResourceMonitoring.Show");
-            if (!created)
+            using (var single = new Mutex(true, SingleInstance, out created))
+            using (var showEv = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ResourceMonitoring.Show"))
             {
-                try { showEv.Set(); } catch { }
-                return;
+                if (!created)
+                {
+                    try { showEv.Set(); } catch { }
+                    return;
+                }
+                try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | (SecurityProtocolType)768 | (SecurityProtocolType)3072; }
+                catch { }
+                // tangkap semua exception -> dbg.log (mendiagnosis crash diam-diam)
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Dbg.Log("UI-EX " + e.Exception); };
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Dbg.Log("FATAL-EX " + e.ExceptionObject); };
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Lang.Load();
+                using (var presence = new Mutex(false, PresenceName))
+                using (var exitEv = new EventWaitHandle(false, EventResetMode.AutoReset, ExitName))
+                using (var form = new DashboardForm())
+                {
+                    var showWait = ThreadPool.RegisterWaitForSingleObject(showEv, delegate { form.RequestShow(); }, null, -1, false);
+                    var exitWait = ThreadPool.RegisterWaitForSingleObject(exitEv, delegate { form.RequestExit(); }, null, -1, true);
+                    try { Application.Run(form); }
+                    finally { showWait.Unregister(null); exitWait.Unregister(null); }
+                }
             }
-            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | (SecurityProtocolType)768 | (SecurityProtocolType)3072; }
-            catch { }
-            // tangkap semua exception -> dbg.log (mendiagnosis crash diam-diam)
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e)
-            {
-                try { Dbg.Log("UI-EX " + e.Exception); } catch { }
-            };
-            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
-            {
-                try { Dbg.Log("FATAL-EX " + e.ExceptionObject); } catch { }
-            };
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Lang.Load();
-            DashboardForm form = new DashboardForm();
-            System.Threading.Thread waiter = new System.Threading.Thread(delegate()
-            {
-                while (true) { showEv.WaitOne(); form.RequestShow(); }
-            });
-            waiter.IsBackground = true;
-            waiter.Start();
-            Application.Run(form);
-            GC.KeepAlive(single);
         }
     }
 
@@ -91,11 +115,14 @@ namespace ResourceMonitoring
     /// Zona termal ACPI (root\WMI) dan suhu SSD/NVMe (layanan Storage) DITOLAK Windows untuk
     /// proses biasa di laptop ini (terverifikasi: Access denied / CIM denied) — jadi bagian ini
     /// ditinggikan. Menulis temps.json tiap 5 detik; kartu SUHU dashboard hanya membaca file itu
-    /// dan tidak menyandera hak admin. Berhenti sendiri bila dashboard tidak terlihat 90 detik.
+    /// dan tidak menyandera hak admin. Berhenti ketika dashboard yang memakainya keluar.
     /// ---------------------------------------------------------------------------
     static class SessionTempCollectorSvc
     {
         sealed class Ts { public string Kind, Name; public double C; }
+        public const string CollectorMutex = @"Local\ResourceMonitoring.TempSvc";
+
+        public static string StopFile { get { return Path.Combine(Path.GetDirectoryName(TempFile()), "temps.stop"); } }
 
         /// Lokasi temps.json: di folder aplikasi (salinan Tools), fallback %LOCALAPPDATA%.
         public static string TempFile()
@@ -129,7 +156,7 @@ namespace ResourceMonitoring
                 psi.CreateNoWindow = true;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 psi.Verb = "runas";
-                Process.Start(psi);
+                using (Process child = Process.Start(psi)) { }
                 return true;
             }
             catch (Exception e)
@@ -152,6 +179,37 @@ namespace ResourceMonitoring
         }
 
         static LibreHardwareMonitor.Hardware.Computer lhw;
+
+        public static void TryRunScheduled(string exe)
+        {
+            dynamic scheduler = null, folder = null, task = null, instance = null;
+            try
+            {
+                scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+                scheduler.Connect();
+                folder = scheduler.GetFolder("\\");
+                task = folder.GetTask("ResourceMonitoring-TempSvc");
+                if ((int)task.State == 4) return;
+                var document = new XmlDocument { XmlResolver = null };
+                document.LoadXml((string)task.Xml);
+                var ns = new XmlNamespaceManager(document.NameTable);
+                ns.AddNamespace("task", "http://schemas.microsoft.com/windows/2004/02/mit/task");
+                XmlNodeList actions = document.SelectNodes("/task:Task/task:Actions/*", ns);
+                if (actions.Count != 1 || actions[0].LocalName != "Exec") return;
+                XmlNode command = actions[0].SelectSingleNode("task:Command", ns);
+                XmlNode arguments = actions[0].SelectSingleNode("task:Arguments", ns);
+                if (command == null || arguments == null || !string.Equals(arguments.InnerText.Trim(), "--tempsvc", StringComparison.OrdinalIgnoreCase)) return;
+                string path = Environment.ExpandEnvironmentVariables(command.InnerText.Trim().Trim('"'));
+                if (!Path.IsPathRooted(path) || !string.Equals(Path.GetFullPath(path), exe, StringComparison.OrdinalIgnoreCase)) return;
+                instance = task.Run(null);
+            }
+            catch (Exception error) { Dbg.Log("SCHED-collector " + error.GetType().Name); }
+            finally
+            {
+                foreach (object com in new object[] { instance, task, folder, scheduler })
+                    if (com != null && Marshal.IsComObject(com)) Marshal.ReleaseComObject(com);
+            }
+        }
 
         /// Satu putaran pengambilan seluruh sensor yang tersedia.
         static List<Ts> ProbeOnce()
@@ -223,26 +281,23 @@ namespace ResourceMonitoring
                 if (sen.SensorType == LibreHardwareMonitor.Hardware.SensorType.Fan && sen.Value.HasValue)
                 {
                     double rpm = (double)sen.Value;
-                    if (rpm > 0) fans.Add(new Ts { Kind = "kipas", Name = hw.Name + " \u00B7 " + sen.Name, C = rpm });
+                    if (rpm >= 0 && rpm <= 50000) fans.Add(new Ts { Kind = "kipas", Name = hw.Name + " \u00B7 " + sen.Name, C = rpm });
                     continue;
                 }
                 if (sen.SensorType == LibreHardwareMonitor.Hardware.SensorType.Power && sen.Value.HasValue)
                 {
                     double w = (double)sen.Value;
-                    if (w > 0.05 && w < 500) watts.Add(new Ts { Kind = "daya", Name = hw.Name + " \u00B7 " + sen.Name, C = w });
+                    if (w >= 0 && w < 500) watts.Add(new Ts { Kind = "daya", Name = hw.Name + " \u00B7 " + sen.Name, C = w });
                     continue;
                 }
                 if (sen.SensorType != LibreHardwareMonitor.Hardware.SensorType.Temperature || !sen.Value.HasValue) continue;
                 // sensor batas (atau peringatan/kritis) bukan pengukuran real; buang dari rata-rata
                 string sn = sen.Name ?? "";
-                if (sn.IndexOf("warning", StringComparison.OrdinalIgnoreCase) >= 0
-                    || sn.IndexOf("critical", StringComparison.OrdinalIgnoreCase) >= 0
-                    || sn.IndexOf("limit", StringComparison.OrdinalIgnoreCase) >= 0
-                    || sn.IndexOf("margin", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (!TemperatureSample.IsTemperature(sn, (double)sen.Value)) continue;
                 // baris teratas kartu: dari CPU dulu — "Package"/"Total" sebelum per-core
-                bool top = sen.Name.IndexOf("package", StringComparison.OrdinalIgnoreCase) >= 0
-                        || sen.Name.IndexOf("tctl", StringComparison.OrdinalIgnoreCase) >= 0
-                        || sen.Name.IndexOf("ccd", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool top = sn.IndexOf("package", StringComparison.OrdinalIgnoreCase) >= 0
+                        || sn.IndexOf("tctl", StringComparison.OrdinalIgnoreCase) >= 0
+                        || sn.IndexOf("ccd", StringComparison.OrdinalIgnoreCase) >= 0;
                 string label = hw.Name + " \u00B7 " + sen.Name + (top ? " \u2691" : "");
                 List<Ts> bucket = other;
                 if (hw.HardwareType == LibreHardwareMonitor.Hardware.HardwareType.Cpu) bucket = cpu;
@@ -355,27 +410,43 @@ namespace ResourceMonitoring
         {
             // satu kolektor saja (instans kedua langsung keluar)
             bool mxNew;
-            using (System.Threading.Mutex mx = new System.Threading.Mutex(true, @"Local\ResourceMonitoring.TempSvc", out mxNew))
+            using (var mx = new Mutex(true, CollectorMutex, out mxNew))
             {
                 if (!mxNew) return;
-                GC.KeepAlive(mx);
-                RunLoop();
+                try { RunLoop(); }
+                finally { if (lhw != null) lhw.Close(); }
             }
+        }
+
+        static bool DashboardAlive()
+        {
+            try { using (Mutex.OpenExisting(Program.PresenceName, System.Security.AccessControl.MutexRights.Synchronize)) return true; }
+            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }  // object exists in this session
         }
 
         static void RunLoop()
         {
             string save = TempFile();
-            string stopAt = Path.Combine(Path.GetDirectoryName(save) ?? ".", "temps.stop");
-            byte quiet = 0;                      // putaran tanpa dashboard yang terlihat
+            Stopwatch startup = Stopwatch.StartNew();
+            bool sawDashboard = false;
             int tzTick = 0;                      // penjaga zona waktu (kolektor berjalan sebagai Administrator)
+            var js = new JavaScriptSerializer();
             try { Dbg.Log("TEMP-tz aktif, zona=" + TimeZoneInfo.Local.Id); } catch { }
             while (true)
             {
-                List<Ts> s = null;
+                if (File.Exists(StopFile)) return;
+                bool alive = DashboardAlive();
+                if (!alive)
+                {
+                    if (sawDashboard || startup.Elapsed.TotalSeconds >= 90) return;
+                    Thread.Sleep(1000);
+                    continue;
+                }
+                sawDashboard = true;
                 try
                 {
-                    s = ProbeOnce();
+                    List<Ts> s = ProbeOnce();
                     double avg = 0; int ok = 0;
                     foreach (Ts t in s)
                     {
@@ -383,7 +454,6 @@ namespace ResourceMonitoring
                         if (t.Kind == "kipas" || t.Kind == "daya") continue;
                         if (t.C > -40 && t.C < 130) { ok++; avg += t.C; }
                     }
-                    System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
                     Dictionary<string, object> payload = new Dictionary<string, object>();
                     payload["epoch"] = DateTime.UtcNow.Ticks;
                     payload["pembaruan"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
@@ -395,8 +465,8 @@ namespace ResourceMonitoring
                     string json = js.Serialize(payload);
                     string tmp = save + ".tmp";
                     File.WriteAllText(tmp, json);
-                    if (File.Exists(save)) File.Delete(save);
-                    File.Move(tmp, save);
+                    if (File.Exists(save)) File.Replace(tmp, save, null);
+                    else File.Move(tmp, save);
                 }
                 catch { /* tidak boleh mati kemana pun; dashboard hanya melihat file usang */ }
                 // penjaga zona waktu (berjalan tiap ~2 menit; kolektor = Administrator, jadi tzutil diizinkan).
@@ -417,8 +487,10 @@ namespace ResourceMonitoring
                         if (string.IsNullOrEmpty(cur)) cur = TimeZoneInfo.Local.Id;
                         if (!string.Equals(cur, target, StringComparison.OrdinalIgnoreCase))
                         {
+                            if (target.IndexOf('"') >= 0) throw new ArgumentException("Invalid time-zone ID");
+                            target = TimeZoneInfo.FindSystemTimeZoneById(target).Id;
                             Dbg.Log("TEMP-tz koreksi " + cur + " -> " + target);
-                            ProcessStartInfo si = new ProcessStartInfo("cmd.exe", "/c tzutil /s \"" + target + "\"");
+                            ProcessStartInfo si = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tzutil.exe"), "/s \"" + target + "\"");
                             si.UseShellExecute = false;
                             si.CreateNoWindow = true;
                             using (Process pp = Process.Start(si)) pp.WaitForExit(6000);
@@ -426,17 +498,6 @@ namespace ResourceMonitoring
                     }
                     catch { }
                 }
-                // berhenti: dashboard tidak RUN (90 detik beruntun) — atau temps.stop dibuat pengguna
-                try
-                {
-                    bool stop = false;
-                    if (File.Exists(stopAt)) { stop = true; try { File.Delete(stopAt); } catch { } }
-                    Process[] found = Process.GetProcessesByName("ResourceMonitoring");
-                    if (found == null || found.Length == 0) quiet++; else quiet = 0;
-                    if (found != null) foreach (Process p in found) try { p.Dispose(); } catch { }
-                    if (stop || quiet >= 18) return;
-                }
-                catch { quiet++; if (quiet >= 18) return; }
                 Thread.Sleep(5000);
             }
         }
@@ -544,6 +605,8 @@ namespace ResourceMonitoring
             P("net.peak", "Puncak: \u2191 {1} \u00B7 \u2193 {0}", "Peak: \u2191 {1} \u00B7 \u2193 {0}");
             P("net.boot.init", "Sejak dinyalakan: \u2014", "Since boot: \u2014");
             P("net.boot", "Sejak dinyalakan: \u2191 {1} \u00B7 \u2193 {0}", "Since boot: \u2191 {1} \u00B7 \u2193 {0}");
+            P("net.counters", "Total adaptor: \u2191 {1} \u00B7 \u2193 {0}", "Adapter counters: \u2191 {1} \u00B7 \u2193 {0}");
+            P("net.counters.none", "Total adaptor: \u2014", "Adapter counters: \u2014");
             P("net.graph.hint", "Grafik 3 menit terakhir \u00B7 biru = \u2191 unggah, hijau = \u2193 unduh", "Last 3 minutes \u00B7 blue = \u2191 upload, green = \u2193 download");
             // ---- cuaca ----
             P("wx.loading", "Memuat lokasi\u2026", "Loading location\u2026");
@@ -577,6 +640,11 @@ namespace ResourceMonitoring
             P("temp.needadmin", "Suhu lengkap butuh izin Administrator sekali\n(tombol di bawah).", "Full temperatures need one Administrator consent\n(button below).");
             P("temp.needadmin2", "Data suhu lengkap perlu kolektor Administrator\n(klik sekali, berjalan diam di latar).", "Full temperatures need an Administrator collector\n(click once, it runs quietly in the background).");
             P("temp.already", "Kolektor suhu sudah aktif dan menulis data.", "The temperature collector is already active and writing data.");
+            P("temp.noCpu", "Sensor CPU tidak tersedia", "CPU sensor unavailable");
+            P("temp.noSensors", "Kolektor aktif; sensor suhu belum terbaca.", "Collector active; no readable temperature sensors.");
+            P("temp.paused", "Kolektor suhu dijeda.", "Temperature collector paused.");
+            P("temp.mean", "Rerata sensor: {0}", "Sensor mean: {0}");
+            P("temp.peak", "Puncak CPU 60 mnt: {0}", "60-min CPU peak: {0}");
             P("temp.cancelled", "Batal: ", "Cancelled: ");
             P("temp.started", "Kolektor suhu dimulai; menunggu pengukuran kedua (5 dtk).", "Temperature collector started; waiting for the second reading (5 s).");
             P("temp.stat.init", "Sensor termal: \u2014", "Thermal sensors: \u2014");
@@ -588,6 +656,11 @@ namespace ResourceMonitoring
             P("sys.up.init", "Aktif: \u2014", "Up: \u2014");
             P("sys.up", "Aktif: ", "Up: ");
             P("sys.cfree", "C: {0:0} dari {1:0} GB bebas", "C: {0:0} of {1:0} GB free");
+            P("sys.diskfree", "{0} bebas {1:0.0} GiB ({2:0.0}%)", "{0} free {1:0.0} GiB ({2:0.0}%)");
+            P("sys.free", "bebas", "free");
+            P("sys.available", "RAM tersedia: {0:0.0} GiB", "Available RAM: {0:0.0} GiB");
+            P("sys.commit", "Commit: {0:0.0} / {1:0.0} GiB", "Commit: {0:0.0} / {1:0.0} GiB");
+            P("sys.paging", "Baca paging/dtk: {0}\nPagefile: {1}", "Paging reads/s: {0}\nPagefile: {1}");
             P("stor.io.init", "Aktivitas disk: \u2026", "Disk activity: \u2026");
             P("stor.io", "Aktivitas disk: baca {0} \u00B7 tulis {1}", "Disk activity: read {0} \u00B7 write {1}");
             P("stor.io.none", "Aktivitas disk: \u2014", "Disk activity: \u2014");
@@ -605,19 +678,20 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             P("fly.wx", "CUACA", "WEATHER");
             P("fly.temp", "SUHU", "TEMPERATURE");
             P("fly.proc", "PROSES TERATAS", "TOP PROCESSES");
-            P("fly.histcap", "Suhu 60 menit terakhir", "Temperature, last 60 min");
+            P("fly.histcap", "Suhu CPU · 60 menit terakhir", "CPU temperature · last 60 min");
             P("menu.history", "Buka riwayat (CSV)", "Open history (CSV)");
-            P("menu.autopause", "Auto-pause OneDrive (saat beban berat)", "Auto-pause OneDrive (under heavy load)");
-            P("ap.pause.title", "OneDrive dijeda otomatis", "OneDrive auto-paused");
-            P("ap.pause.body", "Sync berat ({0:0}% CPU) — dijeda {1} menit supaya laptop tenang.", "Heavy sync ({0:0}% CPU) — paused for {1} minutes to cool down.");
-            P("ap.resume.title", "OneDrive aktif kembali", "OneDrive resumed");
-            P("ap.resume.body", "Sinkronisasi dilanjutkan otomatis.", "Sync resumed automatically.");
+            P("menu.onedrive.alert", "Ingatkan saat CPU OneDrive tinggi", "Notify when OneDrive CPU is high");
+            P("menu.onedrive.help", "Panduan jeda dan lanjut OneDrive", "OneDrive pause and resume guide");
+            P("onedrive.alert.title", "Beban CPU OneDrive tinggi", "High OneDrive CPU load");
+            P("onedrive.alert.body", "OneDrive memakai {0:0}% CPU. Jika perlu, gunakan Pause syncing di ikon OneDrive.", "OneDrive is using {0:0}% CPU. Use Pause syncing from the OneDrive icon if needed.");
             P("proc.cpu", "CPU: {0}", "CPU: {0}");
-            P("proc.ram", "RAM: {0}", "RAM: {0}");
-            P("alert.temp.title", "Suhu tinggi", "High temperature");
-            P("alert.temp.body", "Suhu rata-rata {0:0.0} \u00B0C. Periksa Proses Teratas di tray.", "Average temperature {0:0.0} \u00B0C. Check Top Processes in the tray.");
-            P("alert.ram.title", "RAM hampir penuh", "Memory almost full");
-            P("alert.ram.body", "RAM terpakai {0:0}%. Tutup aplikasi yang tidak dipakai.", "Memory usage {0:0}%. Close unused apps.");
+            P("proc.ram", "Commit privat: {0}", "Private commit: {0}");
+            P("alert.temp.title", "Suhu CPU tinggi", "High CPU temperature");
+            P("alert.temp.body", "{0}: {1:0.0} \u00B0C. Periksa Proses Teratas di tray.", "{0}: {1:0.0} \u00B0C. Check Top Processes in the tray.");
+            P("alert.ram.title", "Tekanan memori", "Memory pressure");
+            P("alert.ram.body", "{0} · {1}. Proses teratas: {2}", "{0} · {1}. Top processes: {2}");
+            P("alert.disk.title", "Drive sistem hampir penuh", "System drive running low");
+            P("alert.disk.body", "{0}. Periksa Windows Settings → Storage.", "{0}. Check Windows Settings → Storage.");
             P("alert.bat.title", "Baterai lemah", "Battery low");
             P("alert.bat.body", "Baterai {0:0.#}% \u2014 colok charger.", "Battery {0:0.#}% \u2014 plug in the charger.");
             P("batt.health2", "Kesehatan: {0:0.0}% (desain {1} mWh) \u00B7 {2} siklus", "Health: {0:0.0}% (design {1} mWh) \u00B7 {2} cycles");
@@ -937,50 +1011,50 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             foreach (double v in HistU) if (v > max) max = v;
             Color colUp = Color.FromArgb(56, 189, 248);
             Color colDn = term ? Color.FromArgb(107, 251, 154) : Color.FromArgb(52, 211, 153);
-            DrawSeries(g, HistD, max, colDn, true);
-            DrawSeries(g, HistU, max, colUp, true);
+            DrawSeries(g, HistD, max, colDn);
+            DrawSeries(g, HistU, max, colUp);
             using (Pen border = new Pen(term ? Color.FromArgb(42, 62, 46) : Color.FromArgb(28, 46, 72)))
             {
                 g.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
             }
         }
 
-        void DrawSeries(Graphics g, List<double> h, double max, Color c, bool fillArea)
+        void DrawSeries(Graphics g, List<double> values, double max, Color color)
         {
-            if (h == null || h.Count < 2) return;
-            int n = h.Count;
+            if (values == null || values.Count == 0) return;
             int pad = Util.S(4);
             int w = ClientSize.Width - 2 * pad;
-            int hh = ClientSize.Height - 2 * pad;
-            if (w < 10 || hh < 10) return;
-            double step = (double)w / (n - 1);
-            PointF[] pts = new PointF[n];
-            for (int i = 0; i < n; i++)
+            int height = ClientSize.Height - 2 * pad;
+            if (w < 10 || height < 10) return;
+            float step = w / 179f;
+            using (var pen = new Pen(color, Util.S(1.75f)))
+            using (var brush = new LinearGradientBrush(new Rectangle(0, pad, ClientSize.Width, height + 2),
+                Color.FromArgb(58, color), Color.FromArgb(4, color), LinearGradientMode.Vertical))
             {
-                float x = pad + (float)(i * step);
-                float y = pad + hh - (float)(Math.Min(max, Math.Max(0, h[i])) / max * hh);
-                pts[i] = new PointF(x, y);
-            }
-            if (fillArea && n >= 2)
-            {
-                using (GraphicsPath ap = new GraphicsPath())
+                var points = new List<PointF>();
+                for (int i = 0; i <= values.Count; i++)
                 {
-                    ap.AddLines(pts);
-                    ap.AddLine(pts[n - 1].X, pad + hh, pts[0].X, pad + hh);
-                    ap.CloseFigure();
-                    using (LinearGradientBrush lg = new LinearGradientBrush(
-                        new Rectangle(0, pad, ClientSize.Width, hh + 2),
-                        Color.FromArgb(58, c.R, c.G, c.B),
-                        Color.FromArgb(4, c.R, c.G, c.B),
-                        LinearGradientMode.Vertical))
+                    if (i < values.Count && !double.IsNaN(values[i]))
                     {
-                        g.FillPath(lg, ap);
+                        points.Add(new PointF(pad + (180 - values.Count + i) * step,
+                            pad + height - (float)(values[i] / max * height)));
+                        continue;
                     }
+                    if (points.Count > 1)
+                    {
+                        PointF[] line = points.ToArray();
+                        points.Add(new PointF(line[line.Length - 1].X, pad + height));
+                        points.Add(new PointF(line[0].X, pad + height));
+                        g.FillPolygon(brush, points.ToArray());
+                        g.DrawLines(pen, line);
+                    }
+                    else if (points.Count == 1)
+                    {
+                        PointF p = points[0];
+                        g.DrawLine(pen, p.X, p.Y, p.X + 1, p.Y);
+                    }
+                    points.Clear();
                 }
-            }
-            using (Pen p = new Pen(c, Util.S(1.75f)))
-            {
-                g.DrawLines(p, pts);
             }
         }
     }
@@ -1058,17 +1132,21 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             if (mx - mn < 6.0) { double c = (mn + mx) / 2.0; mn = c - 3; mx = c + 3; }
             float pad = 3f;
             float w = Width - 2 * pad - 2, h = Height - 2 * pad - 2;
-            PointF[] pts = new PointF[Values.Count];
-            int k = 0;
-            for (int i = 0; i < Values.Count; i++)
+            using (Pen p = new Pen(LineColor, 1.6f))
             {
-                double v = Values[i];
-                if (double.IsNaN(v)) v = mx;
-                float x = pad + (Values.Count == 1 ? 0 : (float)i * w / (Values.Count - 1));
-                float y = pad + h - (float)((v - mn) / (mx - mn)) * h;
-                pts[k++] = new PointF(x + 1, y + 1);
+                PointF? previous = null;
+                for (int i = 0; i < Values.Count; i++)
+                {
+                    double v = Values[i];
+                    if (double.IsNaN(v)) { previous = null; continue; }
+                    float x = pad + (119 - Values.Count + 1 + i) * w / 119f;
+                    float y = pad + h - (float)((v - mn) / (mx - mn)) * h;
+                    PointF point = new PointF(x + 1, y + 1);
+                    if (previous.HasValue) g.DrawLine(p, previous.Value, point);
+                    else g.DrawLine(p, point.X, point.Y, point.X + 1, point.Y);
+                    previous = point;
+                }
             }
-            using (Pen p = new Pen(LineColor, 1.6f)) g.DrawLines(p, pts);
         }
     }
 
@@ -1621,7 +1699,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
     // panel ringkasan yang muncul dari tray / widget taskbar (dekat jam). Semua ukuran lewat Util.S (DPI sistem).
     public class FlyoutPanel : Form
     {
-        public Label LTitle, LBatt, LBatt2, LBatt3, LNet, LNet2, LSys, LSys2, LWx, LAd, LTemp, LTemp2, LProc1, LProc2;
+        public Label LTitle, LBatt, LBatt2, LBatt3, LNet, LNet2, LSys, LSys2, LWx, LAd, LTemp, LTemp2, LProc1, LProc2, LHealth;
         public SparkPanel Spark;
         public Button BtnFull;
         public Action OpenFull;
@@ -1660,7 +1738,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(Util.S(340), Util.S(600));
+            ClientSize = new Size(Util.S(365), Util.S(626));
             bool term = Util.TerminalTheme();
             BackColor = term ? Color.FromArgb(10, 14, 10) : Color.FromArgb(8, 13, 20);
             DoubleBuffered = true;
@@ -1675,30 +1753,31 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             LBatt = Mk("", 16, 76, 308, 36, Color.White, 19f, FontStyle.Bold);
             LBatt2 = Mk("", 16, 114, 308, 18, sub, 9.5f, FontStyle.Regular);
             LBatt3 = Mk("", 16, 134, 308, 18, Color.FromArgb(52, 211, 153), 9.5f, FontStyle.Bold);
-            Mk("INTERNET (\u2191 UNGGAH / \u2193 UNDUH)", 16, 162, 240, 16, dim, 8.5f, FontStyle.Bold);
+            Mk(Lang.T("card.net"), 16, 162, 330, 16, dim, 8.5f, FontStyle.Bold);
             LNet = Mk("", 16, 178, 308, 24, Color.White, 11f, FontStyle.Bold);
             LNet2 = Mk("", 16, 202, 308, 18, sub, 9f, FontStyle.Regular);
             Mk(Lang.T("fly.sys"), 16, 230, 200, 16, dim, 8.5f, FontStyle.Bold);
             LSys = Mk("", 16, 246, 308, 22, Color.White, 10f, FontStyle.Bold);
-            LSys2 = Mk("", 16, 268, 308, 18, sub, 9f, FontStyle.Regular);
+            LSys2 = Mk("", 16, 268, 333, 26, sub, 9f, FontStyle.Regular);
             Mk(Lang.T("fly.wx"), 16, 296, 200, 16, dim, 8.5f, FontStyle.Bold);
             LWx = Mk("", 16, 312, 308, 38, accent, 10.5f, FontStyle.Bold);
             Mk(Lang.T("fly.temp"), 16, 356, 200, 16, dim, 8.5f, FontStyle.Bold);
             LTemp = Mk("", 16, 372, 308, 24, Color.White, 12f, FontStyle.Bold);
-            LTemp2 = Mk("", 16, 398, 308, 18, sub, 9f, FontStyle.Regular);
-            Mk(Lang.T("fly.histcap"), 16, 404, 200, 16, dim, 8.5f, FontStyle.Regular);
+            LTemp2 = Mk("", 16, 396, 333, 17, sub, 9f, FontStyle.Regular);
+            Mk(Lang.T("fly.histcap"), 16, 416, 333, 16, dim, 8.5f, FontStyle.Regular);
             Spark = new SparkPanel();
-            Spark.Location = new Point(Util.S(16), Util.S(420));
+            Spark.Location = new Point(Util.S(16), Util.S(432));
             Spark.Size = new Size(Util.S(308), Util.S(40));
             Controls.Add(Spark);
-            Mk(Lang.T("fly.proc"), 16, 468, 200, 16, dim, 8.5f, FontStyle.Bold);
-            LProc1 = Mk("", 16, 484, 308, 18, sub, 9f, FontStyle.Regular);
-            LProc2 = Mk("", 16, 504, 308, 18, sub, 9f, FontStyle.Regular);
-            LAd = Mk("", 16, 526, 308, 18, dim, 8.5f, FontStyle.Regular);
+            Mk(Lang.T("fly.proc"), 16, 476, 200, 16, dim, 8.5f, FontStyle.Bold);
+            LProc1 = Mk("", 16, 493, 333, 18, sub, 9f, FontStyle.Regular);
+            LProc2 = Mk("", 16, 513, 333, 20, sub, 9f, FontStyle.Regular);
+            LAd = Mk("", 16, 535, 333, 18, dim, 8.5f, FontStyle.Regular);
+            LHealth = Mk("", 16, 555, 333, 22, Color.FromArgb(248, 113, 113), 8.5f, FontStyle.Bold);
 
             BtnFull = new Button();
             BtnFull.Text = Lang.T("menu.open");
-            BtnFull.Location = new Point(Util.S(16), Util.S(552));
+            BtnFull.Location = new Point(Util.S(16), Util.S(583));
             BtnFull.Size = new Size(Util.S(150), Util.S(30));
             StyleBtn(BtnFull);
             BtnFull.Click += delegate { Hide(); if (OpenFull != null) OpenFull(); };
@@ -1706,7 +1785,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
             Button bClose = new Button();
             bClose.Text = Lang.T("menu.close");
-            bClose.Location = new Point(Util.S(174), Util.S(552));
+            bClose.Location = new Point(Util.S(199), Util.S(583));
             bClose.Size = new Size(Util.S(150), Util.S(30));
             StyleBtn(bClose);
             bClose.Click += delegate { Hide(); };
@@ -1753,17 +1832,19 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         Label lblBattPct, lblBattState, lblBattWatt, lblBattRate, lblBattVolt, lblBattCap, lblBattHealth, lblBattEst;
         Label lblWxCity, lblWxTemp, lblWxDesc, lblWxFeels, lblWxHum, lblWxWind, lblWxMinMax, lblWxUpdated;
         Label lblAdapter, lblNetDown, lblNetUp, lblNetSesi, lblNetPuncak, lblNetBoot, lblIp, lblIsp, lblNetHint;
-        Label lblCpu, lblRam, lblUptime, lblDisk, lblPc, lblOs;
+        Label lblCpu, lblRam, lblRamAvailable, lblCommit, lblPaging, lblUptime, lblDisk, lblPc, lblOs, lblAlerts;
         Label lblGpu1, lblGpu1d, lblGpu2, lblGpu2d, lblNpu, lblNpuD, lblCpuInfo;
         Label lblDiskIo;
         Button btnWx;
         GraphPanel netGraph;
         BarPanel barBatt, barCpu, barRam;
-        // kartu SUHU (rata-rata semua sensor + daftar sensor)
-        Label lblTempAvg, lblTempStat, lblTempList, lblTempAux;
+        Label lblTempCpu, lblTempStat, lblTempList, lblTempAux;
         Button btnTemp;
-        long tempEpoch = 0;                  // epoch terakhir temps.json yang sudah tampak di layar
-        DateTime tempSvcRetry = DateTime.MinValue;   // percobaan schtasks /Run terakhir (antara 60 dtk)
+        TemperatureSample temperature;
+        long tempEpoch;
+        bool tempPaused, tempRendered;
+        Task collectorAttempt;
+        double nextCollectorAttempt;
         List<DriveUi> driveUis = new List<DriveUi>();
         bool diskPerfOk = true;
 
@@ -1783,31 +1864,30 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         string battPctShort = "\u2014", battWShort = "0,0";
         bool battCharging = false;
         double battPctVal = 100;
-        string netShort = "\u2191 0 B/s \u2193 0 B/s";
+        string netShort = "\u2191 \u2014 \u2193 \u2014";
         string sysShort = "CPU \u2014%";
-        // widget taskbar: teks suhu rata-rata (kosong bila kolektor belum aktif)
         string tempShort = "";
-        double tempAvgVal = 0;
         double cpuPctVal = 0;
-        // proses teratas (CPU/RAM) — sampling delta ~3 detik
         string procCpuRaw = "", procRamRaw = "", topCpuShort = "";
-        Dictionary<string, double> procPrevMs = new Dictionary<string, double>();
-        DateTime procPrevAt = DateTime.MinValue;
-        // peringatan balloon (jeda agar tidak spam)
-        DateTime alertTempAt = DateTime.MinValue, alertRamAt = DateTime.MinValue, alertBatAt = DateTime.MinValue;
-        // riwayat: ring buffer suhu (60 mnt @30 dtk) + nilai utk CSV
-        List<double> tempHist = new List<double>();
-        double tempMinVal = 0, tempMaxVal = 0, ramPctVal = 0, battWNum = 0;
-        // auto-pause OneDrive saat sync berat (toggle di menu tray; disimpan di autopause.txt)
-        bool apEnabled = true;
-        bool apLoaded = false;
-        double odCpuPct = 0;
-        int odHeavySamples = 0;
-        DateTime odPausedUntil = DateTime.MinValue, odCooldownUntil = DateTime.MinValue;
-        string diskShort = "C: \u2014";
+        readonly ProcessSampler processes = new ProcessSampler();
+        readonly Stopwatch monitorClock = Stopwatch.StartNew();
+        readonly WindowsMemory memoryReader = new WindowsMemory();
+        readonly SustainedAlert heatAlert = new SustainedAlert(5, 30, 15);
+        readonly SustainedAlert ramAlert = new SustainedAlert(15, 20, 4);
+        readonly SustainedAlert diskAlert = new SustainedAlert(0, 10, 10);
+        readonly SustainedAlert oneDriveAlert = new SustainedAlert(60, 30, 9);
+        readonly Queue<KeyValuePair<string, string>> notices = new Queue<KeyValuePair<string, string>>();
+        double nextNotice;
+        DateTime alertBatAt = DateTime.MinValue;
+        MemorySample memory;
+        VolumeSample systemVolume;
+        readonly List<double> tempHist = new List<double>();
+        readonly Queue<KeyValuePair<double, double>> tempPeaks = new Queue<KeyValuePair<double, double>>();
+        double? lastTempPlot;
+        double battWNum = 0;
+        bool oneDriveAlertEnabled;
+        string diskShort = "\u2014";
         SlimBar bar;
-        HashSet<string> physCache = new HashSet<string>();
-        DateTime physCacheAt = DateTime.MinValue;
 
         // tray
         NotifyIcon trayIcon;
@@ -1822,9 +1902,8 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         int widgetRetryLogged = 0;
 
         // ---------- state jaringan ----------
-        double prevIn = -1, prevOut = -1;
-        double emaD = 0, emaU = 0, peakD = 0, peakU = 0, sessIn = 0, sessOut = 0;
-        Stopwatch netSw = new Stopwatch();
+        readonly NetworkTotals network = new NetworkTotals();
+        readonly List<double> historyDownload = new List<double>(), historyUpload = new List<double>();
         const int HistMax = 180;
 
         // ---------- WinAPI ----------
@@ -1836,24 +1915,6 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         [DllImport("kernel32.dll")]
         static extern ulong GetTickCount64();
-
-        [StructLayout(LayoutKind.Sequential)]
-        class MEMORYSTATUSEX
-        {
-            public uint dwLength;
-            public uint dwMemoryLoad;
-            public ulong ullTotalPhys;
-            public ulong ullAvailPhys;
-            public ulong ullTotalPageFile;
-            public ulong ullAvailPageFile;
-            public ulong ullTotalVirtual;
-            public ulong ullAvailVirtual;
-            public ulong ullAvailExtendedVirtual;
-            public MEMORYSTATUSEX() { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); }
-        }
-
-        [DllImport("kernel32.dll")]
-        static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX buffer);
 
         [DllImport("user32.dll")]
         static extern bool DestroyIcon(IntPtr handle);
@@ -1886,7 +1947,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         public DashboardForm()
         {
-            Text = "SAZAI Resource Monitor v2.0 — Windows 11";
+            Text = "SAZAI Resource Monitor v" + Program.Version + " — Windows 11";
             ClientSize = new Size(Util.S(1330), Util.S(806));
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -1898,6 +1959,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
             BuildWeatherCodes();
             BuildUi();
+            oneDriveAlertEnabled = ReadOneDrivePreference();
             CreateTrayIcon();
             LoadDesignCapacityAsync();
 
@@ -1939,6 +2001,8 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
             FormClosed += delegate
             {
+                uiTimer.Stop();
+                memoryReader.Dispose();
                 CloseTaskbarWidget();
                 if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); }
             };
@@ -2059,7 +2123,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             // ===== kartu SUHU (Accent Coral/Rose #F87171) =====
             CardPanel cardT = MkCard(980, 72, 330, 232, Color.FromArgb(248, 113, 113));
             MkLabel(cardT, Lang.T("card.temp"), 18, 8, 200, 18, Color.FromArgb(255, 138, 115), 9.5f, FontStyle.Bold);
-            lblTempAvg = MkLabel(cardT, "\u2014 \u00B0C", 18, 36, 240, 42, CAccent, 24f, FontStyle.Bold);
+            lblTempCpu = MkLabel(cardT, "\u2014 \u00B0C", 18, 36, 294, 42, CAccent, 24f, FontStyle.Bold);
             lblTempStat = MkLabel(cardT, "Sensor: \u2014", 18, 80, 294, 17, CSub, 9.25f, FontStyle.Regular);
             lblTempList = MkLabel(cardT, Lang.T("temp.needadmin"), 18, 98, 294, 66, CSub, 9.0f, FontStyle.Regular);
             lblTempAux = MkLabel(cardT, "", 18, 166, 294, 32, CDim, 8.75f, FontStyle.Regular);
@@ -2083,8 +2147,10 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             lblIsp = MkLabel(cardI, "ISP: …", 18, 194, 300, 22, CSub, 9.25f, FontStyle.Regular);
             lblNetSesi = MkLabel(cardI, Lang.T("net.session.init"), 330, 64, 310, 19, CSub, 9.25f, FontStyle.Regular);
             lblNetPuncak = MkLabel(cardI, Lang.T("net.peak.init"), 330, 86, 310, 19, CSub, 9.25f, FontStyle.Regular);
-            lblNetBoot = MkLabel(cardI, Lang.T("net.boot.init"), 330, 108, 310, 19, CSub, 9.25f, FontStyle.Regular);
+            lblNetBoot = MkLabel(cardI, Lang.T("net.counters.none"), 330, 108, 310, 19, CSub, 9.25f, FontStyle.Regular);
             netGraph = new GraphPanel();
+            netGraph.HistD = historyDownload;
+            netGraph.HistU = historyUpload;
             netGraph.Location = new Point(Util.S(330), Util.S(134));
             netGraph.Size = new Size(Util.S(310), Util.S(80));
             cardI.Controls.Add(netGraph);
@@ -2103,10 +2169,11 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             barRam.Location = new Point(Util.S(16), Util.S(100));
             barRam.Size = new Size(Util.S(228), Util.S(7));
             cardS.Controls.Add(barRam);
-            lblUptime = MkLabel(cardS, Lang.T("sys.up.init"), 16, 114, 228, 19, CSub, 9.25f, FontStyle.Regular);
-            lblDisk = MkLabel(cardS, "C: —", 16, 134, 228, 36, CSub, 9.25f, FontStyle.Regular);
-            lblPc = MkLabel(cardS, "PC: —", 16, 172, 228, 19, CSub, 9.25f, FontStyle.Regular);
-            lblOs = MkLabel(cardS, "", 16, 192, 228, 48, CDim, 8.25f, FontStyle.Regular);
+            lblRamAvailable = MkLabel(cardS, "", 16, 113, 228, 17, CSub, 9f, FontStyle.Regular);
+            lblCommit = MkLabel(cardS, "", 16, 131, 228, 17, CSub, 9f, FontStyle.Regular);
+            lblPaging = MkLabel(cardS, "", 16, 149, 228, 36, CSub, 9f, FontStyle.Regular);
+            lblDisk = MkLabel(cardS, "\u2014", 16, 188, 228, 20, CSub, 9f, FontStyle.Regular);
+            lblUptime = MkLabel(cardS, Lang.T("sys.up.init"), 16, 211, 228, 18, CSub, 9f, FontStyle.Regular);
 
             // ===== kartu PENYIMPANAN (Accent Cyan #38BDF8) =====
             CardPanel cardSt = MkCard(20, 574, 1290, 200, Color.FromArgb(56, 189, 248));
@@ -2133,8 +2200,11 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             lblNpu = MkLabel(cardG, Lang.T("npu.loading"), 18, 132, 294, 20, CText, 9.5f, FontStyle.Bold);
             lblNpuD = MkLabel(cardG, "", 18, 152, 294, 18, CSub, 8.75f, FontStyle.Regular);
             lblCpuInfo = MkLabel(cardG, "", 18, 186, 294, 20, CText, 9.5f, FontStyle.Bold);
+            lblPc = MkLabel(cardG, "PC: \u2014", 18, 207, 294, 17, CSub, 8.5f, FontStyle.Regular);
+            lblOs = MkLabel(cardG, "", 18, 225, 294, 20, CDim, 8.25f, FontStyle.Regular);
 
-            MkLabel(this, "SAZAI Resource Monitor v2.0 \u00B7 Stitch Tactical Edition", 930, 782, 380, 16, CDim, 8.5f, FontStyle.Regular).TextAlign = ContentAlignment.MiddleRight;
+            lblAlerts = MkLabel(this, "", 20, 782, 890, 17, CBad, 8.75f, FontStyle.Bold);
+            MkLabel(this, "SAZAI Resource Monitor v" + Program.Version + " \u00B7 Stitch Tactical Edition", 930, 782, 380, 16, CDim, 8.5f, FontStyle.Regular).TextAlign = ContentAlignment.MiddleRight;
         }
 
         void StyleButton(Button b)
@@ -2237,19 +2307,18 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         void RebuildUi()
         {
-            List<double> oldD = netGraph != null ? netGraph.HistD : null, oldU = netGraph != null ? netGraph.HistU : null;
             SuspendLayout();
             foreach (Control c in new System.Collections.ArrayList(Controls)) { Controls.Remove(c); c.Dispose(); }
             driveUis.Clear();
             ClientSize = new Size(Util.S(1330), Util.S(806));
             BuildUi();
-            if (netGraph != null && oldD != null) { netGraph.HistD = oldD; netGraph.HistU = oldU; }
             ResumeLayout(true);
             // isi ulang label yang diperbarui jarang
             LoadWxCache();
             UpdateBattery();
             UpdateSystem();
             UpdateAdapter();
+            RenderNetwork();
             UpdateStorage();
             UpdateTemps(true);
             LoadHardwareInfoAsync();
@@ -2275,6 +2344,15 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         public void RequestShow()
         {
             try { if (IsHandleCreated) BeginInvoke(new Action(ShowDashboard)); } catch { }
+        }
+
+        public void RequestExit()
+        {
+            try
+            {
+                if (IsHandleCreated) BeginInvoke(new Action(delegate { allowExit = true; Close(); }));
+            }
+            catch (InvalidOperationException) { }
         }
 
         void ShowDashboard()
@@ -2393,15 +2471,15 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 CreateTaskbarWidget(tray);
                 if (tbWidget == null) return;
             }
-            tbWidget.TxtDown = "\u2193 " + Util.FmtRate(emaD);
-            tbWidget.TxtUp = "\u2191 " + Util.FmtRate(emaU);
+            tbWidget.TxtDown = lblNetDown.Text;
+            tbWidget.TxtUp = lblNetUp.Text;
             tbWidget.TxtPct = battPctShort;
             tbWidget.TxtWatt = battWShort != "0,0" ? battWShort + " W" : "";
             tbWidget.BattState = battCharging ? 1 : (battPctVal <= 20 ? 2 : 0);
-            tbWidget.TxtTemp = tempShort != "" ? tempShort : "";
+            tbWidget.TxtTemp = tempShort != "" ? tempShort : "\u2014 \u00B0C";
             tbWidget.TxtCpu = lblCpu.Text != "" ? lblCpu.Text : "";
             tbWidget.CpuState = cpuPctVal >= 80 ? 2 : (cpuPctVal >= 50 ? 1 : 0);
-            tbWidget.ColTempOverride = tempShort != "" ? TempColor(tempAvgVal) : Color.Empty;
+            tbWidget.ColTempOverride = temperature != null && temperature.Cpu != null ? TempColor(temperature.Cpu.Value) : Color.Empty;
             tbWidget.RefreshWidget(tray);
             if (tbWidget.FailCount >= 5) EnterTrayMode(false);   // render layered gagal terus -> jatuh ke mode tray
         }
@@ -2417,11 +2495,26 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             miFull.Click += delegate { ShowDashboard(); };
             ToolStripMenuItem miBar = new ToolStripMenuItem(Lang.T("menu.bar"));
             miBar.Click += delegate { EnterBarMode(); };
-            LoadAutopauseSetting();
-            ToolStripMenuItem miAP = new ToolStripMenuItem(Lang.T("menu.autopause"));
-            miAP.Checked = apEnabled;
-            miAP.CheckOnClick = true;
-            miAP.Click += delegate { apEnabled = miAP.Checked; SaveAutopauseSetting(); };
+            ToolStripMenuItem oneDrive = new ToolStripMenuItem(Lang.T("menu.onedrive.alert"));
+            oneDrive.Checked = oneDriveAlertEnabled;
+            oneDrive.CheckOnClick = true;
+            oneDrive.Click += delegate
+            {
+                oneDriveAlertEnabled = oneDrive.Checked;
+                try { File.WriteAllText(OneDrivePreferencePath, oneDriveAlertEnabled ? "1" : "0"); }
+                catch (IOException error) { Dbg.Log("SETTINGS " + error.GetType().Name); }
+                catch (UnauthorizedAccessException error) { Dbg.Log("SETTINGS " + error.GetType().Name); }
+            };
+            ToolStripMenuItem oneDriveHelp = new ToolStripMenuItem(Lang.T("menu.onedrive.help"));
+            oneDriveHelp.Click += delegate
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("https://support.microsoft.com/en-us/onedrive/how-to-pause-and-resume-onedrive-sync")
+                        { UseShellExecute = true });
+                }
+                catch (System.ComponentModel.Win32Exception) { }
+            };
             ToolStripMenuItem miHist = new ToolStripMenuItem(Lang.T("menu.history"));
             miHist.Click += delegate { OpenHistory(); };
             ToolStripMenuItem miTask = new ToolStripMenuItem(Lang.T("menu.taskbar"));
@@ -2432,7 +2525,8 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             m.Items.Add(miBar);
             m.Items.Add(miTask);
             m.Items.Add(miHist);
-            m.Items.Add(miAP);
+            m.Items.Add(oneDrive);
+            m.Items.Add(oneDriveHelp);
             m.Items.Add(new ToolStripSeparator());
             // toggle bahasa: labelnya memakai bahasa TUJUAN supaya jelas bagi siapa pun
             string target = Lang.Mode == "en" ? "id" : "en";
@@ -2441,6 +2535,11 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             {
                 Lang.Set(Lang.Mode == "en" ? "id" : "en");
                 RebuildUi();
+                if (flyout != null) { flyout.Dispose(); flyout = null; }
+                trayIcon.Visible = false;
+                trayIcon.Dispose();
+                lastTrayKey = "";
+                CreateTrayIcon();
             };
             m.Items.Add(miLang);
             m.Items.Add(new ToolStripSeparator());
@@ -2486,13 +2585,16 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             flyout.LNet.Text = netShort;
             flyout.LNet2.Text = lblNetSesi.Text;
             flyout.LSys.Text = sysShort;
-            flyout.LSys2.Text = lblUptime.Text;
+            flyout.LSys2.Text = lblRamAvailable.Text + "\n" + lblDisk.Text;
             flyout.LWx.Text = lastWxShort;
-            flyout.LTemp.Text = tempShort != "" ? tempShort : "\u2014 \u00B0C";
-            flyout.LTemp2.Text = lblTempAux != null ? lblTempAux.Text : "";
+            flyout.LTemp.Text = tempShort != "" ? "CPU " + tempShort : "CPU \u2014 \u00B0C";
+            flyout.LTemp.ForeColor = temperature != null && temperature.Cpu != null ? TempColor(temperature.Cpu.Value) : CSub;
+            double? peak = TemperaturePeak();
+            flyout.LTemp2.Text = FormatText("temp.peak", peak.HasValue ? Cz(peak.Value) : "\u2014");
             flyout.LProc1.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("proc.cpu"), procCpuRaw == "" ? "\u2014" : procCpuRaw);
             flyout.LProc2.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("proc.ram"), procRamRaw == "" ? "\u2014" : procRamRaw);
             flyout.LAd.Text = lblAdapter.Text;
+            flyout.LHealth.Text = lblAlerts.Text;
         }
 
         void UpdateTrayIcon()
@@ -2567,29 +2669,26 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 bar.LWx.Text = lastWxShort;
                 bar.LDisk.Text = diskShort;
                 bar.LTemp.Text = tempShort != "" ? tempShort : "\u2014";
-                bar.LTemp.ForeColor = tempShort != "" ? TempColor(tempAvgVal) : Color.FromArgb(168, 174, 196);
+                bar.LTemp.ForeColor = temperature != null && temperature.Cpu != null ? TempColor(temperature.Cpu.Value) : CSub;
             }
 
             UpdateTrayIcon();
             if (flyout != null && flyout.Visible) RefreshFlyout();
             if (trayIcon != null && tick % 5 == 0)
             {
-                string tt = battPctShort + " " + battWShort + "W | " + netShort + " | " + lblCpu.Text + (tempShort != "" ? " | " + tempShort : "") + (topCpuShort != "" ? " \u00B7 " + topCpuShort : "") + " | " + lastWxShort;
+                string tt = lblAlerts.Text.Length > 0 ? lblAlerts.Text
+                    : battPctShort + " " + battWShort + "W | " + netShort + " | " + lblCpu.Text
+                    + (tempShort != "" ? " | " + tempShort : "") + (topCpuShort != "" ? " \u00B7 " + topCpuShort : "");
                 if (tt.Length > 63) tt = tt.Substring(0, 63);
                 try { trayIcon.Text = tt; } catch { }
             }
 
-            // suhu: dibaca tiap 2 detik bila file berubah (murah: satu stat + baca versi baru saja)
+            double now = monitorClock.Elapsed.TotalSeconds;
             if (tick % 2 == 0) UpdateTemps();
             if (tick % 3 == 0) UpdateTopProcs();
-            if (tick % 30 == 0 && tempShort != "")
-            {
-                tempHist.Add(tempAvgVal);
-                while (tempHist.Count > 120) tempHist.RemoveAt(0);
-                if (flyout != null && !flyout.IsDisposed && flyout.Spark != null) flyout.Spark.Invalidate();
-            }
+            RecordTemperatureTrend(now);
             if (tick % 60 == 0) WriteHistoryLine();
-            if (tick % 5 == 0) CheckAutoPauseOneDrive();
+            UpdateAlertDisplay(now);
 
             if (taskbarMode) UpdateTaskbarWidget();
         }
@@ -2597,96 +2696,43 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         // ================= SUHU (karti terpisah; kolektor = proses Administrator) =================
         void StartTempSvc()
         {
-            // sudah berjalan? (temps.json masih hangat) -> jangan tumpuk kolektor kedua/UAC lagi
+            bool wasPaused = File.Exists(SessionTempCollectorSvc.StopFile);
             try
             {
-                string tf = SessionTempCollectorSvc.TempFile();
-                if (File.Exists(tf) && (DateTime.UtcNow - new FileInfo(tf).LastWriteTimeUtc).TotalSeconds < 30)
-                {
-                    lblTempList.Text = Lang.T("temp.already");
-                    if (btnTemp != null) btnTemp.Visible = false;
-                    return;
-                }
+                if (wasPaused) File.Delete(SessionTempCollectorSvc.StopFile);
             }
-            catch { }
-            // mulai kolektor suhu dengan sekali persetujuan UAC; sukses ditandai file temps.json muncul
-            string err;
-            if (!SessionTempCollectorSvc.TryStart(out err))
+            catch (Exception error)
             {
-                lblTempList.Text = Lang.T("temp.cancelled") + (err ?? "?") + " — klik lagi untuk mencoba.";
+                lblTempList.Text = Lang.T("temp.cancelled") + error.Message;
+                return;
+            }
+            if (!wasPaused && TemperatureSample.Read(SessionTempCollectorSvc.TempFile(), DateTime.UtcNow) != null)
+            {
+                UpdateTemps(true);
+                return;
+            }
+            nextCollectorAttempt = monitorClock.Elapsed.TotalSeconds + 60;
+            string errorText;
+            if (!SessionTempCollectorSvc.TryStart(out errorText))
+            {
+                lblTempList.Text = Lang.T("temp.cancelled") + errorText;
                 return;
             }
             lblTempList.Text = Lang.T("temp.started");
         }
 
-        sealed class TempSample
+        void RetryCollector(double now)
         {
-            public long Epoch;
-            public double Avg;
-            public string Updated;
-            public List<string[]> Rows;      // {nama, kind} — hanya sensor suhu
-            public List<double> Vs;          // nilai per baris (C)
-            public List<string[]> Aux;       // {kind, nama, teks} — kipas (RPM) & daya (W)
-        }
-
-        static TempSample ReadTemps()
-        {
-            string f = SessionTempCollectorSvc.TempFile();
-            try
-            {
-                if (!File.Exists(f)) return null;
-                if (new FileInfo(f).LastWriteTimeUtc < DateTime.UtcNow.AddSeconds(-45)) return null;   // kolektor mati/usang
-                Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(f));
-                if (d == null) return null;
-                TempSample s = new TempSample { Updated = d.ContainsKey("pembaruan") ? Convert.ToString(d["pembaruan"]) : "", Epoch = ToEp(d, "epoch") };
-                s.Avg = d.ContainsKey("avg") ? Convert.ToDouble(d["avg"], CultureInfo.InvariantCulture) : 0;
-                s.Rows = new List<string[]>(); s.Vs = new List<double>(); s.Aux = new List<string[]>();
-                object raw;
-                bool hasSensor = d.TryGetValue("sensor", out raw);
-                if (hasSensor && raw is System.Collections.IEnumerable)
-                {
-                    foreach (object row in (System.Collections.IEnumerable)raw)
-                    {
-                        Dictionary<string, object> r = row as Dictionary<string, object>;
-                        if (r == null) continue;
-                        object cv;
-                        if (!r.TryGetValue("c", out cv)) continue;
-                        double c = Convert.ToDouble(cv, CultureInfo.InvariantCulture);
-                        if (c <= -100 || c >= 140) continue;
-                        object nv, kv;
-                        string kind = r.TryGetValue("kind", out kv) ? Convert.ToString(kv) : "";
-                        string nm = r.TryGetValue("name", out nv) ? Convert.ToString(nv) : "";
-                        if (string.IsNullOrEmpty(nm)) nm = string.IsNullOrEmpty(kind) ? "sensor" : kind;
-                        if (kind == "kipas" || kind == "daya")
-                        {
-                            s.Aux.Add(new string[] { kind, nm, c.ToString("0.#", CultureInfo.CurrentCulture) });
-                            continue;
-                        }
-                        s.Rows.Add(new string[] { nm, kind });
-                        s.Vs.Add(c);
-                    }
-                }
-                if (s.Vs.Count == 0 && s.Aux.Count == 0) return null;
-                return s;
-            }
-            catch { return null; }
-        }
-
-        static long ToEp(Dictionary<string, object> d, string k)
-        {
-            object v;
-            if (d != null && d.TryGetValue(k, out v) && v != null)
-            {
-                try { return Convert.ToInt64(v, CultureInfo.InvariantCulture); } catch { }
-            }
-            return 0;
+            if (now < nextCollectorAttempt || collectorAttempt != null && !collectorAttempt.IsCompleted) return;
+            nextCollectorAttempt = now + 60;
+            collectorAttempt = Task.Run(delegate { SessionTempCollectorSvc.TryRunScheduled(Application.ExecutablePath); });
         }
 
         static Color TempColor(double c)
         {
             if (c < 55) return CGood;
             if (c < 70) return CAccent;
-            if (c < 80) return CWarn;
+            if (c < 85) return CWarn;
             return CBad;
         }
 
@@ -2697,169 +2743,83 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
 
         void UpdateTemps(bool force = false)
         {
-            if (lblTempAvg == null) return;   // sedang dibangun ulang
-            TempSample s = ReadTemps();
-            if (s == null)
+            double now = monitorClock.Elapsed.TotalSeconds;
+            bool paused = File.Exists(SessionTempCollectorSvc.StopFile);
+            TemperatureSample sample = paused ? null : TemperatureSample.Read(SessionTempCollectorSvc.TempFile(), DateTime.UtcNow);
+            if (sample == null && !paused) RetryCollector(now);
+            if (!force && tempRendered && tempPaused == paused && (sample == null ? temperature == null : sample.Epoch == tempEpoch)) return;
+            tempRendered = true;
+            tempPaused = paused;
+            temperature = sample;
+            var cpu = sample == null ? null : sample.Cpu;
+            bool fresh = sample != null && tempEpoch != sample.Epoch;
+            tempEpoch = sample == null ? 0 : sample.Epoch;
+            if (fresh && cpu != null)
             {
-                if (!force && lblTempAvg.Text == "\u2014 \u00B0C") return;   // statis: jangan ditulis ulang tiap 2 dtk
-                lblTempAvg.Text = "\u2014 \u00B0C";
-                lblTempAvg.ForeColor = CAccent;
-                lblTempStat.Text = Lang.T("temp.stat.init");
-                lblTempList.Text = Lang.T("temp.needadmin2");
-                if (lblTempAux != null) lblTempAux.Text = "";
-                if (btnTemp != null) btnTemp.Visible = true;
-                tempShort = ""; tempAvgVal = 0;
-                // tahan-restart: coba nyalakan kolektor lewat task terjadwal (senyap, tanpa UAC;
-                // gagal = task belum terdaftar di mesin ini, cukup tiap 60 dtk maksimal)
-                if ((DateTime.Now - tempSvcRetry).TotalSeconds >= 60)
-                {
-                    tempSvcRetry = DateTime.Now;
-                    try { Process.Start(new ProcessStartInfo("schtasks", "/Run /TN \"ResourceMonitoring-TempSvc\"") { CreateNoWindow = true, UseShellExecute = false }); } catch { }
-                }
+                tempPeaks.Enqueue(new KeyValuePair<double, double>(now, cpu.Value));
+                if (heatAlert.Update(now, cpu.Value >= 85, cpu.Value < 80))
+                    Alert("SUHU", "alert.temp.title", FormatText("alert.temp.body", cpu.Label, cpu.Value));
+            }
+            else if (cpu == null) heatAlert.Update(now, null, null);
+            RenderTemperature(sample, cpu);
+        }
+
+        void RenderTemperature(TemperatureSample sample, TemperatureSample.Sensor cpu)
+        {
+            tempShort = cpu == null ? "" : Cz(cpu.Value);
+            lblTempCpu.Text = "CPU " + (tempShort == "" ? "\u2014 \u00B0C" : tempShort);
+            lblTempCpu.ForeColor = cpu == null ? CAccent : TempColor(cpu.Value);
+            lblTempStat.Text = cpu == null ? Lang.T("temp.noCpu") : cpu.Label;
+            lblTempAux.Text = "";
+            btnTemp.Visible = sample == null;
+            if (sample == null)
+            {
+                lblTempList.Text = Lang.T(tempPaused ? "temp.paused" : "temp.needadmin2");
                 return;
             }
-            if (!force && tempEpoch == s.Epoch) return;   // kolektor belum menulis versi baru
-            tempEpoch = s.Epoch;
-            lblTempAvg.Text = Cz(s.Avg);
-            lblTempAvg.ForeColor = TempColor(s.Avg);
-            tempShort = s.Avg.ToString("0.0", CultureInfo.CurrentCulture) + "\u00B0C";
-            tempAvgVal = s.Avg;
-            if (s.Avg >= 85 && (DateTime.Now - alertTempAt).TotalMinutes > 10 && trayIcon != null)
-            {
-                alertTempAt = DateTime.Now;
-                try { trayIcon.ShowBalloonTip(8000, Lang.T("alert.temp.title"), string.Format(CultureInfo.CurrentCulture, Lang.T("alert.temp.body"), s.Avg), ToolTipIcon.Warning); } catch { }
-                LogAlert("SUHU", s.Avg.ToString("0.0", CultureInfo.InvariantCulture) + " C");
-            }
-            double mn = s.Vs.Min(), mx = s.Vs.Max();
-            tempMinVal = mn; tempMaxVal = mx;
-            string up = s.Updated.Length >= 8 ? s.Updated.Substring(s.Updated.Length - 8) : s.Updated;
-            lblTempStat.Text = s.Rows.Count + Lang.T("temp.stat.sep") + Cz(mn) + "\u2013" + Cz(Math.Max(mn, mx)) + " \u00B7 " + up;
-            // baris bantuan: kipas (RPM) + daya CPU (W) — jawaban "kipas kenapa ngebut" dalam angka
-            if (lblTempAux != null)
-            {
-                string fan = "", watt = "";
-                foreach (string[] a in s.Aux)
-                {
-                    if (a[0] == "kipas" && fan == "")
-                    {
-                        string fn = a[1];
-                        if (fn.Length > 18) fn = fn.Substring(0, 18) + "\u2026";
-                        fan = Lang.T("temp.fan") + a[2] + " RPM";
-                    }
-                    if (a[0] == "daya" && watt == "" && a[1].ToLowerInvariant().IndexOf("package", StringComparison.OrdinalIgnoreCase) >= 0)
-                        watt = Lang.T("temp.cpw") + a[2] + " W";
-                }
-                if (watt == "" && s.Aux.Count > 0)
-                {
-                    foreach (string[] a in s.Aux)
-                        if (a[0] == "daya" && watt == "") watt = "Daya: " + a[2] + " W";
-                }
-                lblTempAux.Text = (fan + (fan != "" && watt != "" ? "  \u00B7  " : "") + watt);
-            }
-            List<string> line = new List<string>();
-            for (int i = 0; i < s.Rows.Count && i < 4; i++)
-            {
-                string nm = s.Rows[i][0];
-                if (nm.Length > 20) nm = nm.Substring(0, 19) + "\u2026";
-                line.Add(nm + ": " + Cz(s.Vs[i]));
-            }
-            int rest = s.Rows.Count - Math.Min(s.Rows.Count, 4);
-            if (rest > 0) line.Add("\u2026 +" + rest + Lang.T("temp.more"));
-            lblTempList.Text = string.Join("\n", line);
-            if (btnTemp != null) btnTemp.Visible = false;
+            lblTempList.Text = sample.Temperatures.Count == 0 ? Lang.T("temp.noSensors")
+                : string.Join("\n", sample.Temperatures.Where(s => s != cpu).Take(3)
+                    .Select(s => s.Label + ": " + Cz(s.Value)));
+            var details = new List<string>();
+            if (sample.Average.HasValue)
+                details.Add(FormatText("temp.mean", Cz(sample.Average.Value)) + " · " + Cz(sample.Min.Value) + "–" + Cz(sample.Max.Value));
+            var fan = sample.Auxiliary.FirstOrDefault(s => s.Kind == "kipas");
+            var power = sample.Auxiliary.FirstOrDefault(s => s.Kind == "daya" && s.Label.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0);
+            var aux = new List<string>();
+            if (fan != null) aux.Add(Lang.T("temp.fan") + fan.Value.ToString("0", CultureInfo.CurrentCulture) + " RPM");
+            if (power != null) aux.Add(Lang.T("temp.cpw") + power.Value.ToString("0.0", CultureInfo.CurrentCulture) + " W");
+            if (aux.Count > 0) details.Add(string.Join(" · ", aux));
+            lblTempAux.Text = string.Join("\n", details);
         }
 
-        // ================= AUTO-PAUSE ONEDRIVE =================
-        void LoadAutopauseSetting()
+        void RecordTemperatureTrend(double now)
         {
-            if (apLoaded) return;
-            apLoaded = true;
-            try
-            {
-                string f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autopause.txt");
-                if (File.Exists(f))
-                {
-                    string v = File.ReadAllText(f).Trim();
-                    apEnabled = v != "0";
-                }
-            }
-            catch { }
+            while (tempPeaks.Count > 0 && now - tempPeaks.Peek().Key >= 3600) tempPeaks.Dequeue();
+            int steps = lastTempPlot.HasValue ? (int)Math.Min(120, (now - lastTempPlot.Value) / 30) : 1;
+            if (steps == 0) return;
+            lastTempPlot = now;
+            for (int i = 1; i < steps; i++) tempHist.Add(double.NaN);
+            var cpu = temperature == null ? null : temperature.Cpu;
+            tempHist.Add(cpu == null ? double.NaN : cpu.Value);
+            if (tempHist.Count > 120) tempHist.RemoveRange(0, tempHist.Count - 120);
+            if (flyout != null && flyout.Visible) flyout.Spark.Invalidate();
         }
 
-        void SaveAutopauseSetting()
+        double? TemperaturePeak()
         {
-            try { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autopause.txt"), apEnabled ? "1" : "0"); } catch { }
+            return tempPeaks.Count == 0 ? (double?)null : tempPeaks.Max(s => s.Value);
         }
 
-        static void KillOneDrive()
+        static string OneDrivePreferencePath
         {
-            string[] names = new string[] { "OneDrive", "OneDrive.Sync.Service", "FileSyncHelper", "FileCoAuth" };
-            foreach (string n in names)
-            {
-                try
-                {
-                    foreach (Process p in Process.GetProcessesByName(n))
-                    {
-                        try { p.Kill(); } catch { }
-                        try { p.Dispose(); } catch { }
-                    }
-                }
-                catch { }
-            }
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "onedrive-alert.txt"); }
         }
 
-        static void StartOneDrive()
+        static bool ReadOneDrivePreference()
         {
-            try
-            {
-                string p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft OneDrive", "OneDrive.exe");
-                if (File.Exists(p))
-                {
-                    ProcessStartInfo si = new ProcessStartInfo(p, "/background") { UseShellExecute = true };
-                    Process.Start(si);
-                }
-            }
-            catch { }
-        }
-
-        void CheckAutoPauseOneDrive()
-        {
-            try
-            {
-                LoadAutopauseSetting();
-                DateTime now = DateTime.Now;
-                if (odPausedUntil != DateTime.MinValue)
-                {
-                    if (now >= odPausedUntil)
-                    {
-                        odPausedUntil = DateTime.MinValue;
-                        odCooldownUntil = now.AddMinutes(30);
-                        StartOneDrive();
-                        Dbg.Log("TEMP-ap dilanjutkan");
-                        LogAlert("ONEDRIVE", "dilanjutkan otomatis");
-                        if (trayIcon != null)
-                        {
-                            try { trayIcon.ShowBalloonTip(6000, Lang.T("ap.resume.title"), Lang.T("ap.resume.body"), ToolTipIcon.Info); } catch { }
-                        }
-                    }
-                    return;
-                }
-                if (!apEnabled || now < odCooldownUntil) return;
-                if (odCpuPct >= 25.0) odHeavySamples++; else odHeavySamples = 0;
-                if (odHeavySamples >= 20)      // 20 sampel x ~3 dtk ≈ 60 dtk beban >=25%
-                {
-                    odHeavySamples = 0;
-                    odPausedUntil = now.AddMinutes(20);
-                    KillOneDrive();
-                    Dbg.Log("TEMP-ap dijeda pada " + odCpuPct.ToString("0.0", CultureInfo.InvariantCulture) + "%");
-                    LogAlert("ONEDRIVE", "dijeda otomatis (sync " + odCpuPct.ToString("0", CultureInfo.InvariantCulture) + "% CPU)");
-                    if (trayIcon != null)
-                    {
-                        try { trayIcon.ShowBalloonTip(8000, Lang.T("ap.pause.title"), string.Format(CultureInfo.CurrentCulture, Lang.T("ap.pause.body"), odCpuPct, 20), ToolTipIcon.Warning); } catch { }
-                    }
-                }
-            }
-            catch { }
+            try { return File.ReadAllText(OneDrivePreferencePath).Trim() == "1"; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         // ================= RIWAYAT (CSV per bulan + log alert + grafik) =================
@@ -2875,23 +2835,66 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
             try { File.AppendAllText(Path.Combine(HistoryDir(), "alerts.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + kind + "] " + msg + "\r\n"); } catch { }
         }
 
+        static string FormatText(string key, params object[] args)
+        {
+            return string.Format(CultureInfo.CurrentCulture, Lang.T(key), args);
+        }
+
+        void Alert(string category, string title, string body)
+        {
+            LogAlert(category, body.Replace("\r", " ").Replace("\n", " "));
+            notices.Enqueue(new KeyValuePair<string, string>(Lang.T(title), body));
+        }
+
+        void UpdateAlertDisplay(double now)
+        {
+            var active = new List<string>();
+            if (heatAlert.Active && tempShort != "") active.Add(Lang.T("alert.temp.title"));
+            if (ramAlert.Active && memory != null) active.Add(Lang.T("alert.ram.title"));
+            if (diskAlert.Active && systemVolume != null) active.Add(Lang.T("alert.disk.title"));
+            lblAlerts.Text = string.Join("  ·  ", active);
+            if (trayIcon == null || notices.Count == 0 || now < nextNotice) return;
+            nextNotice = now + 12;
+            var notice = notices.Dequeue();
+            trayIcon.ShowBalloonTip(8000, notice.Key, notice.Value, ToolTipIcon.Warning);
+        }
+
+        static string CsvText(string value)
+        {
+            string cell = value.Replace("\r", " ").Replace("\n", " ");
+            if (cell.TrimStart().IndexOfAny(new char[] { '=', '+', '-', '@' }) == 0) cell = "'" + cell;
+            return "\"" + cell.Replace("\"", "\"\"") + "\"";
+        }
+
         void WriteHistoryLine()
         {
             try
             {
-                string f = Path.Combine(HistoryDir(), "history-" + DateTime.Now.ToString("yyyy-MM") + ".csv");
-                bool isNew = !File.Exists(f);
-                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
-                    + ";" + (tempShort != "" ? tempAvgVal.ToString("0.0", CultureInfo.InvariantCulture) : "")
-                    + ";" + (tempShort != "" ? tempMinVal.ToString("0.0", CultureInfo.InvariantCulture) : "")
-                    + ";" + (tempShort != "" ? tempMaxVal.ToString("0.0", CultureInfo.InvariantCulture) : "")
-                    + ";" + cpuPctVal.ToString("0", CultureInfo.InvariantCulture)
-                    + ";" + ramPctVal.ToString("0", CultureInfo.InvariantCulture)
-                    + ";" + battPctVal.ToString("0", CultureInfo.InvariantCulture)
-                    + ";" + battWNum.ToString("0.0", CultureInfo.InvariantCulture)
-                    + ";" + topCpuShort;
-                if (isNew) File.AppendAllText(f, "waktu;temp_avg;temp_min;temp_max;cpu_pct;ram_pct;batt_pct;batt_w;top_cpu\r\n");
-                File.AppendAllText(f, line + "\r\n");
+                DateTime now = DateTime.Now;
+                string path = Path.Combine(HistoryDir(), "history-v2-" + now.ToString("yyyy-MM", CultureInfo.InvariantCulture) + ".csv");
+                var cpu = temperature == null ? null : temperature.Cpu;
+                var cell = new Func<double?, string>(n => n.HasValue ? n.Value.ToString("0.0", CultureInfo.InvariantCulture) : "");
+                using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read))
+                using (var file = new StreamWriter(stream))
+                {
+                    if (stream.Length == 0)
+                        file.WriteLine("waktu;temp_cpu;temp_sensor;temp_cpu_peak_60m;temp_avg;temp_min;temp_max;cpu_pct;ram_pct;batt_pct;batt_w;top_cpu;top_private_commit;ram_available_gib;commit_gib;commit_limit_gib;page_reads_per_sec;pagefile_pct;system_drive;drive_free_gib;drive_free_pct");
+                    file.WriteLine(string.Join(";", new string[] {
+                        now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                        cell(cpu == null ? (double?)null : cpu.Value), CsvText(cpu == null ? "" : cpu.Label), cell(TemperaturePeak()),
+                        cell(temperature == null ? null : temperature.Average), cell(temperature == null ? null : temperature.Min),
+                        cell(temperature == null ? null : temperature.Max), cell(cpuPctVal),
+                        cell(memory == null ? (double?)null : memory.Percent), cell(battPctVal), cell(battWNum),
+                        CsvText(topCpuShort), CsvText(procRamRaw),
+                        cell(memory == null ? (double?)null : memory.Available / MemorySample.GiB),
+                        cell(memory == null ? (double?)null : memory.Commit / MemorySample.GiB),
+                        cell(memory == null || memory.CommitLimit == 0 ? (double?)null : memory.CommitLimit / MemorySample.GiB),
+                        cell(memory == null ? null : memory.PageReads), cell(memory == null ? null : memory.PageFilePercent),
+                        CsvText(systemVolume == null ? "" : systemVolume.Root),
+                        cell(systemVolume == null ? (double?)null : systemVolume.Free / MemorySample.GiB),
+                        cell(systemVolume == null ? (double?)null : systemVolume.FreePercent)
+                    }));
+                }
             }
             catch { }
         }
@@ -2918,68 +2921,24 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         {
             try
             {
-                DateTime now = DateTime.Now;
-                int cores = Environment.ProcessorCount;
-                if (cores < 1) cores = 1;
-                Dictionary<string, double> agg = new Dictionary<string, double>();
-                Dictionary<string, double> ram = new Dictionary<string, double>();
-                Dictionary<string, double> curMs = new Dictionary<string, double>();
-                double dtMs = procPrevAt == DateTime.MinValue ? 0 : (now - procPrevAt).TotalMilliseconds;
-                foreach (Process p in Process.GetProcesses())
-                {
-                    try
-                    {
-                        if (p.Id == 0 || p.Id == 4) continue;
-                        string nm = p.ProcessName;
-                        double ms = p.TotalProcessorTime.TotalMilliseconds;
-                        double wsMb = p.WorkingSet64 / 1048576.0;
-                        double prev;
-                        if (curMs.TryGetValue(nm, out prev)) curMs[nm] = prev + ms; else curMs[nm] = ms;
-                        if (ram.ContainsKey(nm)) ram[nm] += wsMb; else ram[nm] = wsMb;
-                    }
-                    catch { }
-                }
-                if (dtMs > 500)
-                {
-                    foreach (KeyValuePair<string, double> kv in curMs)
-                    {
-                        double prev;
-                        if (procPrevMs.TryGetValue(kv.Key, out prev))
-                        {
-                            double d = kv.Value - prev;
-                            if (d < 0) d = 0;
-                            agg[kv.Key] = d;
-                        }
-                    }
-                    List<KeyValuePair<string, double>> cpuTop = new List<KeyValuePair<string, double>>(agg);
-                    cpuTop.Sort(delegate(KeyValuePair<string, double> a, KeyValuePair<string, double> b) { return b.Value.CompareTo(a.Value); });
-                    List<KeyValuePair<string, double>> ramTop = new List<KeyValuePair<string, double>>(ram);
-                    ramTop.Sort(delegate(KeyValuePair<string, double> a, KeyValuePair<string, double> b) { return b.Value.CompareTo(a.Value); });
-                    List<string> cl = new List<string>();
-                    for (int i = 0; i < cpuTop.Count && i < 3; i++)
-                    {
-                        double pct = cpuTop[i].Value / (dtMs * cores) * 100.0;
-                        if (pct < 0.05) continue;
-                        string nm = cpuTop[i].Key; if (nm.Length > 16) nm = nm.Substring(0, 15) + "\u2026";
-                        cl.Add(nm + " " + pct.ToString("0.#", CultureInfo.CurrentCulture) + "%");
-                    }
-                    List<string> rl = new List<string>();
-                    for (int i = 0; i < ramTop.Count && i < 3; i++)
-                    {
-                        string nm = ramTop[i].Key; if (nm.Length > 16) nm = nm.Substring(0, 15) + "\u2026";
-                        rl.Add(nm + " " + FmtMB(ramTop[i].Value));
-                    }
-                    procCpuRaw = cl.Count > 0 ? string.Join(" \u00B7 ", cl.ToArray()) : "\u2014";
-                    procRamRaw = rl.Count > 0 ? string.Join(" \u00B7 ", rl.ToArray()) : "\u2014";
-                    topCpuShort = cl.Count > 0 ? cl[0] : "";
-                    double odv;
-                    odCpuPct = agg.TryGetValue("OneDrive.Sync.Service", out odv) ? odv / (dtMs * cores) * 100.0 : 0;
-                    if ((DateTime.Now.Second % 30) < 4) Dbg.Log("TEMP-proc cpu=" + procCpuRaw + " | ram=" + procRamRaw);
-                }
-                procPrevMs = curMs;
-                procPrevAt = now;
+                double now = monitorClock.Elapsed.TotalSeconds;
+                ProcessSampler.Result result = processes.Sample(now);
+                var top = result.Cpu.Where(x => x.Value >= 0.05).OrderByDescending(x => x.Value).Take(3)
+                    .Select(x => ShortProcess(x.Key) + " " + x.Value.ToString("0.#", CultureInfo.CurrentCulture) + "%").ToList();
+                procCpuRaw = string.Join(" · ", top);
+                topCpuShort = top.FirstOrDefault() ?? "";
+                procRamRaw = string.Join(" · ", result.Memory.OrderByDescending(x => x.Value).Take(3)
+                    .Select(x => ShortProcess(x.Key) + " " + FmtMB(x.Value)));
+                double oneDrive = result.OneDriveCpu.GetValueOrDefault();
+                if (oneDriveAlert.Update(now, oneDriveAlertEnabled && oneDrive >= 25, !oneDriveAlertEnabled || oneDrive < 15))
+                    Alert("ONEDRIVE", "onedrive.alert.title", FormatText("onedrive.alert.body", oneDrive));
             }
             catch { }
+        }
+
+        static string ShortProcess(string name)
+        {
+            return name.Length <= 16 ? name : name.Substring(0, 15) + "\u2026";
         }
 
         // ================= BATERAI =================
@@ -3154,8 +3113,7 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 if (!battCharging && pctD <= 15 && (DateTime.Now - alertBatAt).TotalMinutes > 30 && trayIcon != null)
                 {
                     alertBatAt = DateTime.Now;
-                    try { trayIcon.ShowBalloonTip(8000, Lang.T("alert.bat.title"), string.Format(CultureInfo.CurrentCulture, Lang.T("alert.bat.body"), pctD), ToolTipIcon.Warning); } catch { }
-                    LogAlert("BATERAI", pctD.ToString("0", CultureInfo.InvariantCulture) + "%");
+                    Alert("BATERAI", "alert.bat.title", FormatText("alert.bat.body", pctD));
                 }
                 battPctVal = pctD;
                 battCharging = isCharging;
@@ -3244,73 +3202,25 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
         }
 
         // ================= PEMAKAIAN INTERNET =================
-        double[] ReadNetTotals()
-        {
-            // Statistik adapter via WMI (counter 64-bit, hanya adapter fisik)
-            double inO = 0, outO = 0;
-            if (physCache.Count == 0 || (DateTime.Now - physCacheAt).TotalSeconds > 60)
-            {
-                HashSet<string> fresh = new HashSet<string>();
-                foreach (Dictionary<string, object> o in Util.WmiRows("root\\StandardCimv2", "SELECT Name FROM MSFT_NetAdapter WHERE ConnectorPresent = TRUE"))
-                {
-                    string n = DStr(o, "Name");
-                    if (n.Trim() != "") fresh.Add(n.Trim());
-                }
-                if (fresh.Count > 0) physCache = fresh;
-                physCacheAt = DateTime.Now;
-            }
-            HashSet<string> phys = physCache;
-            foreach (Dictionary<string, object> o in Util.WmiRows("root\\StandardCimv2", "SELECT Name, ReceivedBytes, SentBytes FROM MSFT_NetAdapterStatisticsSettingData"))
-            {
-                string n = DStr(o, "Name");
-                if (n == null) continue;
-                if (phys.Count > 0 && !phys.Contains(n.Trim())) continue;
-                inO += DLong(o, "ReceivedBytes");
-                outO += DLong(o, "SentBytes");
-            }
-            return new double[] { inO, outO };
-        }
-
         void UpdateNetUsage()
         {
-            double[] tot = ReadNetTotals();
-            if (prevIn < 0)
-            {
-                prevIn = tot[0]; prevOut = tot[1];
-                netSw.Restart();
-                lblNetBoot.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.boot"), Util.FmtBytes(tot[0]), Util.FmtBytes(tot[1]));
-                return;
-            }
-            double dt = netSw.Elapsed.TotalSeconds;
-            if (dt < 0.2) return;
-            double dIn = tot[0] - prevIn;
-            double dOut = tot[1] - prevOut;
-            prevIn = tot[0]; prevOut = tot[1];
-            netSw.Restart();
-            if (dIn < 0 || dOut < 0) return; // counter reset (adaptor restart)
+            network.Update(WindowsNetwork.Read(), monitorClock.Elapsed.TotalSeconds);
+            historyDownload.Add(network.HasRate ? network.Download : double.NaN);
+            historyUpload.Add(network.HasRate ? network.Upload : double.NaN);
+            if (historyDownload.Count > HistMax) historyDownload.RemoveAt(0);
+            if (historyUpload.Count > HistMax) historyUpload.RemoveAt(0);
+            RenderNetwork();
+        }
 
-            double rateIn = dIn / dt;
-            double rateOut = dOut / dt;
-            sessIn += dIn;
-            sessOut += dOut;
-
-            const double alpha = 0.35;
-            emaD = alpha * rateIn + (1 - alpha) * emaD;
-            emaU = alpha * rateOut + (1 - alpha) * emaU;
-            if (emaD > peakD) peakD = emaD;
-            if (emaU > peakU) peakU = emaU;
-
-            netGraph.HistD.Add(emaD);
-            netGraph.HistU.Add(emaU);
-            while (netGraph.HistD.Count > HistMax) netGraph.HistD.RemoveAt(0);
-            while (netGraph.HistU.Count > HistMax) netGraph.HistU.RemoveAt(0);
-
-            lblNetDown.Text = "\u2193 " + Util.FmtRate(emaD);
-            lblNetUp.Text = "\u2191 " + Util.FmtRate(emaU);
-            lblNetSesi.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.session"), Util.FmtBytes(sessIn), Util.FmtBytes(sessOut));
-            lblNetPuncak.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.peak"), Util.FmtRate(peakD), Util.FmtRate(peakU));
-            lblNetBoot.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("net.boot"), Util.FmtBytes(tot[0]), Util.FmtBytes(tot[1]));
-            netShort = string.Format(CultureInfo.CurrentCulture, "\u2191 {0} \u2193 {1}", Util.FmtRate(emaU), Util.FmtRate(emaD));
+        void RenderNetwork()
+        {
+            lblNetDown.Text = "\u2193 " + (network.HasRate ? Util.FmtRate(network.Download) : "\u2014");
+            lblNetUp.Text = "\u2191 " + (network.HasRate ? Util.FmtRate(network.Upload) : "\u2014");
+            lblNetSesi.Text = FormatText("net.session", Util.FmtBytes(network.SessionDownload), Util.FmtBytes(network.SessionUpload));
+            lblNetPuncak.Text = FormatText("net.peak", Util.FmtRate(network.PeakDownload), Util.FmtRate(network.PeakUpload));
+            lblNetBoot.Text = network.HasCounters ? FormatText("net.counters", Util.FmtBytes(network.TotalDownload), Util.FmtBytes(network.TotalUpload))
+                : Lang.T("net.counters.none");
+            netShort = lblNetUp.Text + "  " + lblNetDown.Text;
         }
 
         // ================= PENYIMPANAN =================
@@ -3358,7 +3268,6 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                         driveUis[idx].L.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("stor.drive"),
                             name, fre / 1073741824.0, tot / 1073741824.0, used * 100);
                         driveUis[idx].Bar.Value = used;
-                        if (idx == 0) diskShort = string.Format(CultureInfo.CurrentCulture, "{0} {1:0}%", d.Name.Replace("\\", ""), used * 100);
                         idx++;
                     }
                     catch { }
@@ -3489,37 +3398,42 @@ P("gpu.loading", "GPU: memuat\u2026", "GPU: loading\u2026");
                 prevIdle = i; prevTotal = total;
             }
 
-            MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
-            if (GlobalMemoryStatusEx(mem))
-            {
-                double totalGb = mem.ullTotalPhys / 1073741824.0;
-                double usedGb = (mem.ullTotalPhys - mem.ullAvailPhys) / 1073741824.0;
-                lblRam.Text = string.Format(CultureInfo.CurrentCulture, "RAM {0:0.0}/{1:0.0} GB", usedGb, totalGb);
-                double ramPct = totalGb > 0 ? (usedGb / totalGb) * 100.0 : 0;
-                if (barRam != null) barRam.Value = ramPct / 100.0;
-                ramPctVal = ramPct;
-                if (ramPct >= 90 && (DateTime.Now - alertRamAt).TotalMinutes > 10 && trayIcon != null)
-                {
-                    alertRamAt = DateTime.Now;
-                    try { trayIcon.ShowBalloonTip(8000, Lang.T("alert.ram.title"), string.Format(CultureInfo.CurrentCulture, Lang.T("alert.ram.body"), ramPct), ToolTipIcon.Warning); } catch { }
-                    LogAlert("RAM", ramPct.ToString("0", CultureInfo.InvariantCulture) + "%");
-                }
-            }
-
+            UpdateMemoryAndDrive();
             lblUptime.Text = Lang.T("sys.up") + Util.FmtDur(TimeSpan.FromMilliseconds(GetTickCount64()));
-
-            try
-            {
-                DriveInfo c = new DriveInfo("C");
-                double freeGb = c.TotalFreeSpace / 1073741824.0;
-                double totGb = c.TotalSize / 1073741824.0;
-                lblDisk.Text = string.Format(CultureInfo.CurrentCulture, Lang.T("sys.cfree"), freeGb, totGb);
-            }
-            catch { }
-
             lblPc.Text = "PC: " + Environment.MachineName;
             lblOs.Text = GetOsText();
             sysShort = lblCpu.Text + " · " + lblRam.Text;
+        }
+
+        void UpdateMemoryAndDrive()
+        {
+            double now = monitorClock.Elapsed.TotalSeconds;
+            memory = memoryReader.Read(now);
+            bool hasRam = memory != null;
+            bool hasCommit = hasRam && memory.CommitLimit > 0;
+            double gib = MemorySample.GiB;
+            lblRam.Text = hasRam ? string.Format(CultureInfo.CurrentCulture, "RAM {0:0.0}/{1:0.0} GiB",
+                (memory.PhysicalTotal - memory.Available) / gib, memory.PhysicalTotal / gib) : "RAM \u2014";
+            lblRamAvailable.Text = hasRam ? FormatText("sys.available", memory.Available / gib) : "RAM \u2014";
+            lblCommit.Text = hasCommit ? FormatText("sys.commit", memory.Commit / gib, memory.CommitLimit / gib) : "Commit \u2014";
+            lblPaging.Text = FormatText("sys.paging", !hasRam || !memory.PageReads.HasValue ? "\u2014"
+                : memory.PageReads.Value.ToString("0", CultureInfo.CurrentCulture),
+                !hasRam || !memory.PageFilePercent.HasValue ? "\u2014"
+                : memory.PageFilePercent.Value.ToString("0.0", CultureInfo.CurrentCulture) + "%");
+            barRam.Value = hasRam ? memory.Percent / 100.0 : 0;
+            if (ramAlert.Update(now, hasRam ? (bool?)memory.UnderPressure : null, hasRam ? (bool?)memory.Recovered : null))
+                Alert("RAM", "alert.ram.title", FormatText("alert.ram.body", lblRamAvailable.Text, lblCommit.Text,
+                    procRamRaw == "" ? "\u2014" : procRamRaw));
+            lblRamAvailable.ForeColor = hasRam && ramAlert.Active ? CBad : CSub;
+
+            systemVolume = VolumeSample.SystemDrive();
+            var disk = systemVolume;
+            lblDisk.Text = disk == null ? "\u2014" : FormatText("sys.diskfree", disk.Root, disk.Free / gib, disk.FreePercent);
+            diskShort = disk == null ? "\u2014"
+                : string.Format(CultureInfo.CurrentCulture, "{0} {1:0.0}% {2}", disk.Root, disk.FreePercent, Lang.T("sys.free"));
+            if (diskAlert.Update(now, disk == null ? (bool?)null : disk.Low, disk == null ? (bool?)null : disk.Recovered))
+                Alert("DISK", "alert.disk.title", FormatText("alert.disk.body", lblDisk.Text));
+            lblDisk.ForeColor = disk != null && diskAlert.Active ? CBad : CSub;
         }
 
         string GetOsText()

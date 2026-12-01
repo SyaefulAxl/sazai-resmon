@@ -1,0 +1,55 @@
+name: Verify ResMon Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test Windows telemetry
+        shell: pwsh
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP 'WindowsTelemetryTests.exe'
+          .\build.ps1 -Tests -OutFile $test
+          & $test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package and test clean install, upgrade, and collector
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inno = Join-Path $env:RUNNER_TEMP 'inno'
+          $tool = Join-Path $env:RUNNER_TEMP 'inno-setup.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $tool
+          if ((Get-FileHash -LiteralPath $tool).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') {
+            throw 'Inno Setup checksum mismatch'
+          }
+          $setup = Start-Process -FilePath $tool -ArgumentList @(
+            '/VERYSILENT','/SUPPRESSMSGBOXES','/CURRENTUSER','/NOICONS','/NORESTART','/PORTABLE=1',"/DIR=`"$inno`""
+          ) -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'Unable to prepare the installer compiler' }
+          $packages = Join-Path $env:RUNNER_TEMP 'resmon-windows'
+          .\installer\pack.ps1 -Compiler (Join-Path $inno 'ISCC.exe') -OutputDir $packages
+          $legacy = Join-Path $env:RUNNER_TEMP 'resmon-legacy'
+          gh release download v1.4.0 --repo $env:GITHUB_REPOSITORY --pattern ResourceMonitoring-Setup.exe --dir $legacy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\tests\Verify-WindowsInstall.ps1 `
+            -LegacySetup (Join-Path $legacy 'ResourceMonitoring-Setup.exe') `
+            -NewSetup (Join-Path $packages 'ResourceMonitoring-Setup.exe') `
+            -ExpectedExe (Resolve-Path '.\ResourceMonitoring.exe').Path
+      - uses: actions/upload-artifact@v6
+        with:
+          name: resmon-windows
+          path: |
+            ${{ runner.temp }}/resmon-windows/ResourceMonitoring-Setup.exe
+            ${{ runner.temp }}/resmon-windows/ResourceMonitoring-Portable.zip
+          if-no-files-found: error

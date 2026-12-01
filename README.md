@@ -36,16 +36,16 @@ npm run dev
 | Kartu | Isi |
 |---|---|
 | ⚡ Baterai | %, watt real-time (mW dari WMI `BatteryStatus`), laju, tegangan, energi mWh, kesehatan (design capacity via `powercfg /batteryreport`), estimasi penuh/menyala |
-| 🌐 Internet | Pemakaian real-time ↓/↑ (WMI `MSFT_NetAdapterStatisticsSettingData`, 64-bit, hanya adapter fisik), total sesi & sejak nyala, puncak, grafik mini 3 menit, IP publik + ISP |
+| 🌐 Internet | Pemakaian real-time ↑/↓ dari counter 64-bit per adaptor (`GetIfTable2`), total sesi, total counter adaptor, puncak, dan grafik mini 3 menit. Sampel hilang, pindah adaptor, reset counter, dan sleep/wake membentuk jeda tanpa lonjakan palsu. IP publik + ISP. |
 | 🌧 Cuaca | Open-Meteo + **lokasi berprioritas**: `location.txt` (manual) → **GPS/Windows Location perangkat** (dipakai bila wajar, <300 km dari IP) → **geolokasi IP** → default Sukajadi. GPS Windows bisa salah saat VPN aktif (kasus nyata: melapor Dhaka padahal IP Bekasi) — uji plausibilitas Haversine otomatis menolaknya dan memakai IP. Reverse-geocode nama kota via BigDataCloud (id/en). Cache `wx_cache.json`, refresh 5 mnt |
-| 💻 Sistem | CPU (GetSystemTimes), RAM, uptime, disk C:, OS (registry build) |
-| 🌡 SUHU | Suhu SEMUA sensor yang bisa dibaca: CPU (Package + per-core), Intel GPU (IGCL bila tersedia), SSD NVMe (komposit), papan/baterai bila tersedia + **rata-rata keseluruhan** + baris "Kipas: x RPM · Daya CPU: x W" |
+| 💻 Sistem | CPU, RAM tersedia, commit/limit, laju pembacaan dari disk akibat paging, persentase pagefile aktif, uptime, dan ruang drive sistem. Detail PC dan Windows ada di kartu GPU·NPU·CPU. |
+| 🌡 SUHU | **CPU Package atau core terpanas yang terbaca** sebagai angka utama, rata-rata/rentang sensor sebagai informasi terpisah. Kipas RPM dan daya CPU W tampil saat tersedia. |
 | 💾 Penyimpanan | Semua drive + bar pemakaian berwarna, aktivitas disk real-time (perf counter) |
 | 🎮 GPU·NPU·CPU | Win32_VideoController + VRAM registry, NPU via `PNPClass='ComputeAccelerator'`, CPU cores/threads |
 
 ## 4 mode tampilan (mode.txt)
 
-- **taskbar** — widget DI DALAM taskbar bawaan (teknik TrafficMonitor: `WS_CHILD`+`SetParent` ke `Shell_TrayWnd`, render `UpdateLayeredWindowIndirect` alpha per-piksel) — menampilkan ↓/↑ internet, % baterai + watt, dan suhu rata-rata
+- **taskbar** — widget DI DALAM taskbar bawaan (teknik TrafficMonitor: `WS_CHILD`+`SetParent` ke `Shell_TrayWnd`, render `UpdateLayeredWindowIndirect` alpha per-piksel) — menampilkan ↑/↓ internet, % baterai + watt, CPU, dan suhu CPU
 - **tray** — ikon area notifikasi (flyout ringkasan)
 - **bar** — bar ramping di atas taskbar
 - **full** — dashboard jendela (auto-fit)
@@ -63,6 +63,8 @@ npm run dev
 
 **`app.manifest` WAJIB** — tanpa deklarasi `supportedOS` Win8+, Windows menolak layered child window (err 87) → widget taskbar tidak pernah tampil.
 
+Windows v2.0 menambahkan tes regresi untuk contoh `temps.json` lama, jaringan, dan tekanan RAM/disk. Jalankan `.\build.ps1 -Tests` lalu `.\WindowsTelemetryTests.exe`. Buat installer dan ZIP dengan `.\installer\pack.ps1 -Compiler <lokasi-ISCC.exe> -OutputDir <folder-output>`. Workflow [Verify ResMon Windows](.github/workflows/windows.yml) menguji pemasangan bersih dan upgrade sungguhan dari v1.4.0.
+
 ## Install
 
 - **EXE installer** (`ResourceMonitoring-Setup.exe`, Inno Setup, per-user tanpa admin, pilihan "Jalankan saat Windows nyala") — lihat GitHub Releases.
@@ -71,7 +73,7 @@ npm run dev
 
 ## Cara download & update dari GitHub Releases (panduan singkat)
 
-**GitHub Releases = "rak produk jadi"** dari proyek ini — tempat file siap-pakai diunduh. Halaman: `github.com/SyaefulAxl/resourcemonitoring/releases`.
+**GitHub Releases = tempat file siap-pakai diunduh.** Halaman: [sazai-resmon/releases](https://github.com/SyaefulAxl/sazai-resmon/releases).
 
 1. **Cari versi terbaru**: buka halaman Releases → rilis **paling atas** dengan label hijau **Latest** adalah yang disarankan. Judulnya memuat versi + ringkasan perubahan (changelog ada di bawah judul, dua bahasa).
 2. **Pilih file (bagian Assets)**:
@@ -79,7 +81,7 @@ npm run dev
    - `ResourceMonitoring-Portable.zip` — ekstrak ke folder/USB → jalankan `ResourceMonitoring.exe` (tidak menyentuh sistem).
    - `Source code` — abaikan (untuk developer).
 3. **SmartScreen**: jika muncul "Windows protected your PC" → **More info → Run anyway** (normal untuk exe tanpa sertifikat digital berbayar; sumbernya repo ini sendiri).
-4. **Update**: unduh `Setup.exe` versi Latest → installment menimpa versi lama, pengaturan terbawa. Cek versi terpasang di footer dashboard.
+4. **Update**: pilih **Keluar** dari menu tray. Jalankan Setup ke folder instalasi lama agar mode, bahasa, tema, dan riwayat tetap terbawa. Untuk salinan portable, ekstrak ZIP ke folder lama. Jika kolektor v1.x masih mengunci EXE portable, buat file kosong `temps.stop` di folder yang sama dan tunggu kolektor berhenti sebelum menyalin EXE baru. Cek versi di footer dashboard.
 5. **Notifikasi versi baru**: tombol **Watch** (kanan atas halaman repo) → **Custom** → centang **Releases**.
 6. Istilah: **Repo** = gudang proyek (kode/README) · **Releases** = file unduhan · **Assets** = daftar file dalam satu rilis · **Tag vX.Y.Z** = nomor versi (makin besar = makin baru).
 
@@ -90,10 +92,18 @@ npm run dev
 ## Kartu SUHU & kolektor
 
 - WMI standar di kebanyakan laptop modern tidak mengekspos suhu: `MSAcpi_ThermalZoneTemperature` di-tolak (Access denied) untuk proses biasa dan bernilai 0 walau admin; `MSFT_StorageReliabilityCounter` ditolak; `BatteryStatus.Temperature` sering kosong. Solusi: **kolektor Administrator** (exe yang sama, argumen `--tempsvc`) membaca semua sensor via **LibreHardwareMonitorLib** (ring-0, + **PawnIO**; IGCL untuk Intel GPU) lalu menulis `temps.json` tiap 5 detik; dashboard (proses biasa) hanya membaca file itu.
-- Task terjadwal **ResourceMonitoring-TempSvc** (saat logon, hak tertinggi, tanpa batas eksekusi, boleh baterai) + mutex satu-instans; berhenti sendiri bila dashboard tidak ada 90 detik atau ada file `temps.stop`.
-- Dashboard otomatis menyalakan kolektor via task bila `temps.json` usang (tanpa UAC tambahan).
+- Kolektor menunggu dashboard dari folder instalasi yang sama hingga 90 detik saat login. Setelah dashboard aktif, kolektor tetap berjalan di mode taskbar/tray dan berhenti saat dashboard **Keluar**. `temps.stop` menjedakannya sampai diaktifkan lagi.
+- Bila `temps.json` usang, dashboard mencoba ulang tiap 60 detik melalui task **ResourceMonitoring-TempSvc** yang sudah terdaftar dengan target EXE dan argumen yang sesuai. Pada pemasangan baru tanpa task, gunakan **Aktifkan (UAC)** bila ingin menjalankan kolektor.
 - **PawnIO** (https://github.com/namazso/PawnIO.Setup) harus terpasang sekali — tanpa itu suhu CPU/GPU tidak muncul.
 - Laptop yang diuji: Lenovo BEE (Core Ultra 9 285H, 16C/16T, Intel Arc 140T 16GB, WD SN7100S NVMe). RPM kipas tidak terekspos (fan via EC) — baris kipas tetap disiapkan untuk mesin lain.
+
+## Peringatan dan riwayat Windows v2.0
+
+- **Suhu:** peringatan berdasarkan sensor CPU aktual ≥85°C pada pembacaan berurutan. `Distance to TjMax` adalah selisih ke batas termal dan dikeluarkan dari ringkasan. Flyout menampilkan puncak dan grafik suhu CPU 60 menit; data hilang ditampilkan sebagai jeda.
+- **Tekanan RAM:** peringatan setelah sekitar 15 detik dengan commit ≥95% limit, atau RAM rendah disertai pembacaan paging aktif. Pembacaan paging mencakup berkas yang dipetakan; penggunaan pagefile ditampilkan terpisah. Daftar proses RAM memakai **private commit**.
+- **Drive sistem:** peringatan jika bebas ≤15 GiB, atau ≤10% dan ≤50 GiB. Peringatan aktif terlihat di dashboard/flyout, tercatat di `history\alerts.log`, dan dipicu kembali setelah kondisi pulih.
+- **OneDrive:** menu **Ingatkan saat CPU OneDrive tinggi** opsional. Gunakan **Pause syncing** / **Resume syncing** pada ikon OneDrive; OneDrive menangani jadwal unpause dan menampilkan status sinkronisasi. Setting `autopause.txt` lama dibiarkan sebagai arsip.
+- CSV baru `history\history-v2-YYYY-MM.csv` menyimpan suhu CPU/peak, kondisi memori, disk, dan proses teratas. Berkas CSV lama tetap dapat dibuka dari menu tray.
 
 ## Pelajaran penting (riwayat bug, tetap berlaku)
 
@@ -129,7 +139,7 @@ npm run dev
 - Konteks laptop ini: zona pernah ditarik ke Dhaka berulang oleh auto-timezone/lokasi (sisa cache VPN OpenVPN) — `tzautoupdate` + `lfsvc` sudah dimatikan; penjaga ini lapisan terakhir agar kasus serupa self-heal.
 - Versi 1.3.1 (exe/installer/manifest).
 
-## Pembaruan 2026-10-18 (v1.4.0 — Auto-pause OneDrive)
+## Pembaruan 2026-10-18 (v1.4.0 — Auto-pause OneDrive; diganti pada v2.0)
 
 - **Auto-pause OneDrive saat beban berat**: sampler proses memantau `OneDrive.Sync.Service`; bila ≥25% CPU bertahan ~60 detik → OneDrive dijeda otomatis 20 menit (proses dihentikan), lalu dinyalakan kembali otomatis (`OneDrive.exe /background`) dengan jeda dingin 30 menit sebelum boleh menjeda lagi. Ada notifikasi balloon (pause & resume), tercatat di `history\alerts.log`, dan toggle **menu tray "Auto-pause OneDrive (saat beban berat)"** (tersimpan di `autopause.txt`; default ON).
 - Terverifikasi langsung: `TEMP-ap dijeda pada 33.3%` + `alerts.log [ONEDRIVE] dijeda otomatis (sync 33% CPU)`.
@@ -137,12 +147,9 @@ npm run dev
 
 ## File
 
-- `Dashboard.cs` — seluruh sumber (±3000 baris, termasuk class Lang)
-
-
-
-
+- `Dashboard.cs` — dashboard, kolektor, dan terjemahan.
+- `Telemetry.cs` — parser sensor, penghitung jaringan/memori Windows, proses, dan peringatan.
 - `app.manifest` — supportedOS + dpiAware (WAJIB)
 - `build.ps1`, `screenshot.ps1`, `ResourceMonitoring.exe` (build terakhir)
 - `LibreHardwareMonitorLib.dll` + dependensi (`DiskInfoToolkit.dll`, `RAMSPDToolkit-NDD.dll`, `HidSharp.dll`, `BlackSharp.Core.dll`, keluarga `System.*`)
-- Runtime (dibuat otomatis, tidak di-commit): `mode.txt`, `lang.txt`, `wx_cache.json`, `dbg.log`, `temps.json`, `temps.stop`
+- Runtime (tidak di-commit): `mode.txt`, `lang.txt`, `theme.txt`, `onedrive-alert.txt`, `wx_cache.json`, `dbg.log`, `temps.json`, `temps.stop`, dan `history\`.

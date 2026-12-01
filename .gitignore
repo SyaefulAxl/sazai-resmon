@@ -5,3 +5,11 @@ dbg.log
 temps.json
 temps.stop
 locations.json
+temps.json.tmp
+onedrive-alert.txt
+autopause.txt
+theme.txt
+location.txt
+tz.txt
+/history/
+/WindowsTelemetryTests.exe
