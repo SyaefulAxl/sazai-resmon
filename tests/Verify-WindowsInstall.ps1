@@ -164,7 +164,8 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $upgrade 'history\history-2026-01.csv'))) {
         throw 'Uninstall removed the legacy history'
     }
-    if ((Get-ItemPropertyValue -LiteralPath $runKey -Name ResourceMonitoring -ErrorAction SilentlyContinue) -or
+    $remainingStartup = Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue
+    if (($remainingStartup -and $remainingStartup.PSObject.Properties['ResourceMonitoring']) -or
         (Test-Path -LiteralPath $shortcut)) {
         throw 'Uninstall left an autostart entry or desktop shortcut'
     }
