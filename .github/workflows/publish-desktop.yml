@@ -11,7 +11,7 @@ on:
         description: Optional run ID with both Linux jobs successful, for the same app source
         type: string
       tag:
-        description: Preview tag (vX.Y.Z-preview.N)
+        description: Existing preview tag (vX.Y.Z-preview.N) on the macOS build commit
         type: string
         required: true
 
@@ -64,10 +64,8 @@ jobs:
             '[.jobs[] | select(.name == "macos" and .conclusion == "success")] | length == 1'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN/jobs" | jq -e \
             '[.jobs[] | select(.name | startswith("linux (")) | select(.conclusion == "success")] | length == 2'
-          if gh api --silent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>/dev/null; then
-            echo "Tag already exists: $TAG" >&2
-            exit 1
-          fi
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" | jq -er '.object | select(.type == "commit") | .sha')"
+          [[ "$tagged" = "$commit" ]]
 
           gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --name resmon-macos --dir "$RUNNER_TEMP/packages/macos"
           gh run download "$LINUX_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'resmon-linux-*' --dir "$RUNNER_TEMP/packages"
@@ -81,7 +79,7 @@ jobs:
           )
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum "${files[@]}"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$commit" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --prerelease --latest=false --title "SAZAI Resource Monitor — macOS & Linux ($TAG)" \
             --notes-file - "${files[@]}" <<'NOTES'
           Pratinjau SAZAI ResMon dengan dashboard Tactical Dark seperti Windows, trafik real-time, suhu CPU, mode bar/tray, ID/EN, dan riwayat CSV.

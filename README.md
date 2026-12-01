@@ -27,7 +27,7 @@ npm run dev
 # Mac: APPLE_SIGNING_IDENTITY=- npm run build -- --target universal-apple-darwin --bundles app -- --locked
 ```
 
-`sazai-resmon --sample` mencetak satu sampel JSON dari kolektor lokal. Workflow [Build ResMon for macOS and Linux](.github/workflows/desktop.yml) membangun dan memeriksa paket pada runner masing-masing. Terbitkan dari run yang lulus dengan [Publish ResMon desktop preview](.github/workflows/publish-desktop.yml), memakai ID run tersebut dan tag pratinjau baru.
+`sazai-resmon --sample` mencetak satu sampel JSON dari kolektor lokal. Workflow [Build ResMon for macOS and Linux](.github/workflows/desktop.yml) membangun dan memeriksa paket pada runner masing-masing. Untuk menerbitkan pratinjau, buat dan push tag Git ringan (`vX.Y.Z-preview.N`) pada commit build macOS yang lulus, lalu jalankan [Publish ResMon desktop preview](.github/workflows/publish-desktop.yml) dengan tag dan ID build.
 
 ## Windows
 
