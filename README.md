@@ -63,7 +63,7 @@ npm run dev
 
 **`app.manifest` WAJIB** — tanpa deklarasi `supportedOS` Win8+, Windows menolak layered child window (err 87) → widget taskbar tidak pernah tampil.
 
-Windows v2.0 menambahkan tes regresi untuk contoh `temps.json` lama, jaringan, dan tekanan RAM/disk. Jalankan `.\build.ps1 -Tests` lalu `.\WindowsTelemetryTests.exe`. Buat installer dan ZIP dengan `.\installer\pack.ps1 -Compiler <lokasi-ISCC.exe> -OutputDir <folder-output>`. Workflow [Verify ResMon Windows](.github/workflows/windows.yml) menguji pemasangan bersih dan upgrade sungguhan dari v1.4.0.
+Windows v2.0 menambahkan tes regresi untuk contoh `temps.json` lama, jaringan, dan tekanan RAM/disk. Jalankan `.\build.ps1 -Tests` lalu `.\WindowsTelemetryTests.exe`. Buat installer dan ZIP dengan `.\installer\pack.ps1 -Compiler <lokasi-ISCC.exe> -OutputDir <folder-output>`. Gunakan Inno Setup 7.1.1 atau lebih baru agar uninstaller v1.4.0 ikut terganti. Workflow [Verify ResMon Windows](.github/workflows/windows.yml) menguji pemasangan bersih, upgrade dari v1.4.0, dan uninstall setelah upgrade.
 
 ## Install
 

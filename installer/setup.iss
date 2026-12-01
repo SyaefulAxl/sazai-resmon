@@ -1,5 +1,8 @@
 ; ResourceMonitoring-Setup — installer per-user, tanpa admin, dua bahasa (wizard mengikuti
 ; pilihan di layar; teks wizard memakai Default.isl / Indonesian.isl).
+#if Ver < EncodeVer(7, 1, 1, 0)
+  #error Inno Setup 7.1.1 or newer is required to replace the v1.x uninstaller on upgrade.
+#endif
 #ifndef BuildExe
   #define BuildExe "..\ResourceMonitoring.exe"
 #endif
