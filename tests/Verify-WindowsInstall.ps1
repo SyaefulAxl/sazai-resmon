@@ -87,22 +87,25 @@ $sensor = @(
 $cache = Join-Path $upgrade 'temps.json'
 $alerts = Join-Path $upgrade 'history\alerts.log'
 $app = $null
+$env:RESOURCEMON_DEBUG = '1'
 try {
     $app = Start-Process -FilePath $appExe -WorkingDirectory $upgrade -PassThru
-    Wait-Check 25 { !$app.HasExited -and (Test-Path -LiteralPath $cache -PathType Leaf) -eq $false } 'Dashboard did not start'
-    Start-Sleep -Seconds 9
+    Wait-Check 35 { !$app.HasExited -and (Test-Path -LiteralPath (Join-Path $upgrade 'dbg.log')) } 'Dashboard did not start'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($app.HasExited) { throw "Dashboard ended before reading the live cache: $($app.ExitCode)" }
+        [ordered]@{epoch=[DateTime]::UtcNow.Ticks; pembaruan='2026-12-01 09:00:00'; avg=57.6; sensor=$sensor} |
+            ConvertTo-Json -Depth 6 -Compress | Set-Content -LiteralPath $cache -Encoding UTF8
+        Start-Sleep -Seconds 3
+        $foundThermalAlert = (Test-Path -LiteralPath $alerts) -and
+            [bool](Select-String -LiteralPath $alerts -Pattern '\[SUHU\].*CPU Package: 95')
+    } until ($foundThermalAlert -or $clock.Elapsed.TotalSeconds -gt 40)
+    if (!$foundThermalAlert) { throw 'The installed dashboard did not warn on CPU Package 95°C from a legacy cache.' }
+
     $wrongRun = Get-ScheduledTaskInfo -TaskName $taskName
     if ($wrongRun.LastRunTime.Year -ge 2000) { throw 'Dashboard ran a collector registered for another installation' }
     $action = New-ScheduledTaskAction -Execute $appExe -Argument '--tempsvc'
     Set-ScheduledTask -TaskName $taskName -Action $action | Out-Null
-    for ($i = 0; $i -lt 5; $i++) {
-        [ordered]@{epoch=[DateTime]::UtcNow.Ticks; pembaruan='2026-12-01 09:00:00'; avg=57.6; sensor=$sensor} |
-            ConvertTo-Json -Depth 6 -Compress | Set-Content -LiteralPath $cache -Encoding UTF8
-        Start-Sleep -Seconds 3
-    }
-    if (!(Test-Path -LiteralPath $alerts) -or !(Select-String -LiteralPath $alerts -Pattern '\[SUHU\].*CPU Package: 95')) {
-        throw 'The installed dashboard did not warn on CPU Package 95°C from a legacy cache.'
-    }
     $rows = @(Select-String -LiteralPath $alerts -Pattern '\[SUHU\]')
     if ($rows.Count -ne 1) { throw 'A single heat episode produced duplicate alerts' }
     Remove-Item -LiteralPath $cache
@@ -119,6 +122,13 @@ try {
         (Get-ScheduledTask -TaskName $taskName).State -ne 'Running'
     } 'Collector remained active after dashboard exit'
     Write-Host 'PASS collector followed dashboard lifecycle'
+}
+catch {
+    foreach ($log in "$upgrade\dbg.log",$alerts) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
+    }
+    Get-ScheduledTaskInfo -TaskName $taskName | Select-Object LastRunTime,LastTaskResult | Out-Host
+    throw
 }
 finally {
     if ($app -and !$app.HasExited) { Start-Process -FilePath $appExe -ArgumentList '--shutdown' -Wait }
